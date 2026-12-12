@@ -204,7 +204,7 @@ export class Store extends EventTarget {
   deleteTask(id) {
     const t = this.task(id);
     if (!t) return null;
-    // Dateien erst nach der Frist für „Rückgängig“ in pCloud löschen
+    // Dateien erst nach der Frist für „Rückgängig“ in Dropbox löschen
     this.queueFileDeletes(fileIdsOf(t), FILE_DELETE_GRACE_MS);
     this.doc.tasks[id] = { id, deleted: true, updatedAt: stamp(t) };
     this.commit();
@@ -219,6 +219,44 @@ export class Store extends EventTarget {
     this.commit();
   }
 
+  // ---------- Schritte (Unteraufgaben) ----------
+  // Schritte gehören zur Aufgabe und werden mit ihr abgeglichen (neuere Fassung der Aufgabe gewinnt).
+
+  /** Hängt einen Schritt hinten an. Liefert seine ID, oder null bei leerem Titel. */
+  addStep(taskId, title) {
+    const t = this.task(taskId);
+    const clean = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (!t || !clean) return null;
+    const step = { id: newId('s'), title: clean, done: false };
+    this.updateTask(taskId, { steps: [...(t.steps || []), step] });
+    return step.id;
+  }
+
+  updateStep(taskId, stepId, patch) {
+    const t = this.task(taskId);
+    if (!t?.steps?.some((s) => s.id === stepId)) return;
+    this.updateTask(taskId, { steps: t.steps.map((s) => (s.id === stepId ? { ...s, ...patch } : s)) });
+  }
+
+  /** Entfernt einen Schritt und liefert ihn mit seiner Position (für „Rückgängig“). */
+  removeStep(taskId, stepId) {
+    const t = this.task(taskId);
+    const index = t?.steps ? t.steps.findIndex((s) => s.id === stepId) : -1;
+    if (index < 0) return null;
+    const step = t.steps[index];
+    this.updateTask(taskId, { steps: t.steps.filter((s) => s.id !== stepId) });
+    return { step, index };
+  }
+
+  /** Setzt einen entfernten Schritt wieder an seine alte Stelle. */
+  insertStep(taskId, step, index) {
+    const t = this.task(taskId);
+    if (!t || (t.steps || []).some((s) => s.id === step.id)) return;
+    const steps = [...(t.steps || [])];
+    steps.splice(Math.min(Math.max(index, 0), steps.length), 0, step);
+    this.updateTask(taskId, { steps });
+  }
+
   // ---------- Anhänge ----------
 
   /** Hängt einen fertig hochgeladenen Anhang an. false, wenn es die Aufgabe nicht mehr gibt. */
@@ -229,7 +267,7 @@ export class Store extends EventTarget {
     return true;
   }
 
-  /** Entfernt einen Anhang; seine Datei wird beim nächsten Abgleich in pCloud gelöscht. */
+  /** Entfernt einen Anhang; seine Datei wird beim nächsten Abgleich in Dropbox gelöscht. */
   removeAttachment(taskId, attId) {
     const t = this.task(taskId);
     const att = t?.attachments?.find((a) => a.id === attId);
@@ -246,7 +284,7 @@ export class Store extends EventTarget {
     return ids;
   }
 
-  // Warteschlange „in pCloud löschen“: liegt nur auf diesem Gerät (nicht in tasks.json)
+  // Warteschlange „in Dropbox löschen“: liegt nur auf diesem Gerät (nicht in tasks.json)
 
   pendingFileDeletes() {
     return this.meta.pendingDeletes;
@@ -285,6 +323,7 @@ export class Store extends EventTarget {
   }
 
   // ---------- Synchronisierung ----------
+
 
   /**
    * Übernimmt das Ergebnis eines Sync-Laufs. Wurde während des Laufs lokal etwas geändert,

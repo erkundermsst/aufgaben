@@ -6,7 +6,11 @@ export class NetworkError extends Error {
   }
 }
 
-/** Fehlermeldung von pCloud ("result" ungleich 0) oder unerwartete Antwort. */
+// Dropbox-Codes, die „Anmeldung ungültig, abgelaufen oder widerrufen“ bedeuten
+// (bei missing_scope fehlt eine Berechtigung der App → nach dem Ergänzen neu verbinden)
+const AUTH_CODES = ['invalid_access_token', 'expired_access_token', 'invalid_grant', 'missing_scope', 'user_suspended'];
+
+/** Fehlermeldung von Dropbox oder unerwartete Antwort. */
 export class ApiError extends Error {
   constructor(code, message) {
     super(message);
@@ -14,13 +18,22 @@ export class ApiError extends Error {
     this.code = code;
   }
 
-  /** Anmeldung ungültig, abgelaufen oder widerrufen */
   get isAuth() {
-    return [1000, 2000, 2094, 2095].includes(this.code);
+    return AUTH_CODES.includes(this.code);
+  }
+
+  /** Speicher voll */
+  get isFull() {
+    return this.code === 'path/insufficient_space';
+  }
+
+  /** Datei wurde inzwischen von einem anderen Gerät geändert */
+  get isConflict() {
+    return this.code === 'conflict';
   }
 }
 
-/** Sync bewusst abgebrochen, um Daten in pCloud nicht zu beschädigen. */
+/** Sync bewusst abgebrochen, um Daten in der Cloud nicht zu beschädigen. */
 export class SyncError extends Error {
   constructor(code, message) {
     super(message);

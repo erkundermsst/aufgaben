@@ -1,13 +1,13 @@
 // ============================================================
 //  Einstellungen der Aufgaben-App
-//  Nach der Registrierung bei pCloud die Client-ID zwischen die
-//  Anführungszeichen eintragen (siehe ANLEITUNG.md, Schritt 4).
+//  Nach dem Anlegen der Dropbox-App deren „App key“ zwischen die
+//  Anführungszeichen eintragen (siehe ANLEITUNG.md, Schritt 4 und 5).
 // ============================================================
 
 export const CONFIG = {
-  // Client-ID Ihrer pCloud-App, z. B. "AbCdEf12345"
-  pcloudClientId: "",
+  // App key Ihrer Dropbox-App, z. B. "a1b2c3d4e5f6g7h"
+  dropboxAppKey: "",
 
-  // Ordner in Ihrer pCloud, in dem die Aufgaben gespeichert werden
-  pcloudFolder: "/ToDoApp",
+  // Unterordner im App-Ordner von Dropbox (leer = direkt im App-Ordner)
+  dropboxFolder: "",
 };

@@ -22,7 +22,10 @@ const PATHS = {
   note: '<path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M9 11h6M9 14.5h6M9 18h3.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
-  paperclip: '<path d="M20 11.2l-7.9 7.9a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/>',
+  textSize: '<path d="M3 19L8.5 5h1L15 19M5 14h7"/><path d="M15.5 19l3-7.5h.5l3 7.5M16.6 16.5h4.3"/>',
+  search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5l5 5"/>',
+  appBadge: `<rect x="3.5" y="6.5" width="14" height="14" rx="3.5"/><circle cx="17.5" cy="6.5" r="3.2" ${DOT}/>`,
+  paperclip:'<path d="M20 11.2l-7.9 7.9a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/>',
 };
 
 export function icon(name, cls = '') {

@@ -1,7 +1,7 @@
 // Service Worker: macht die App offline startfähig.
 // Strategie "Netz zuerst": Ist das Netz da, kommt immer die neueste Fassung von GitHub Pages
 // (Updates brauchen also keine Versionsnummer). Ohne Netz oder bei sehr langsamer Verbindung
-// wird die zuletzt gespeicherte Fassung verwendet. Zugriffe auf pCloud werden nie zwischengespeichert.
+// wird die zuletzt gespeicherte Fassung verwendet. Zugriffe auf Dropbox werden nie zwischengespeichert.
 
 const CACHE = 'aufgaben-app';
 const SHELL = [
@@ -14,11 +14,13 @@ const SHELL = [
   './js/store.js',
   './js/merge.js',
   './js/sync.js',
-  './js/pcloud.js',
+  './js/dropbox.js',
   './js/errors.js',
   './js/dates.js',
   './js/icons.js',
   './js/attachments.js',
+  './js/search.js',
+  './js/badge.js',
   './icons/icon-192.png',
   './icons/apple-touch-icon.png',
   './icons/favicon.svg',

@@ -1,12 +1,12 @@
-// Anhänge: Hilfsfunktionen und das Aufräumen gelöschter Dateien in pCloud.
+// Anhänge: Hilfsfunktionen und das Aufräumen gelöschter Dateien in Dropbox.
 //
 // Ein Anhang ist in der Aufgabe gespeichert als { id, fileId, name, size, type, addedAt }.
-// Die Datei selbst liegt in pCloud im Ordner /ToDoApp/attachments und wird über ihre
-// Datei-ID (fileId) gefunden – auch wenn sie in pCloud umbenannt oder verschoben wird.
+// Die Datei selbst liegt im App-Ordner von Dropbox unter attachments und wird über ihre
+// Datei-ID (fileId, beginnt mit "id:") gefunden – auch wenn sie dort umbenannt wird.
 
 export const MAX_BYTES = 100 * 1024 * 1024;
 
-/** Dateiname, den pCloud sicher annimmt (keine Schrägstriche, Steuerzeichen usw.). */
+/** Dateiname, den Dropbox sicher annimmt (keine Schrägstriche, Steuerzeichen usw.). */
 export function safeFileName(name) {
   let n = String(name || '').normalize('NFC')
     .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
@@ -63,16 +63,17 @@ export function badgeText(name, type = '') {
   return fileKind(name, type) === 'image' ? 'BILD' : 'DATEI';
 }
 
-/** Verständliche Fehlermeldung für pCloud-Fehler beim Hochladen und Öffnen. */
-export function cloudErrorText(e) {
-  if (e?.name === 'NetworkError') return 'Keine Verbindung zu pCloud.';
-  if (e?.code === 2008) return 'Ihr pCloud-Speicher ist voll.';
-  if (e?.isAuth) return 'Die pCloud-Anmeldung ist ungültig – bitte in den Einstellungen neu verbinden.';
+/** Verständliche Fehlermeldung für Cloud-Fehler beim Hochladen und Öffnen. */
+export function cloudErrorText(e, label = 'Dropbox') {
+  if (e?.name === 'NetworkError') return `Keine Verbindung zu ${label}.`;
+  if (e?.isFull) return `Ihr ${label}-Speicher ist voll.`;
+  if (e?.code === 'missing_scope') return e.message;
+  if (e?.isAuth) return `Die ${label}-Anmeldung ist ungültig – bitte in den Einstellungen neu verbinden.`;
   return e?.message || String(e);
 }
 
 /**
- * Löscht in pCloud die Dateien gelöschter Anhänge (Warteschlange im Store).
+ * Löscht in Dropbox die Dateien gelöschter Anhänge (Warteschlange im Store).
  * Wird nach einem erfolgreichen Abgleich aufgerufen: Ist ein Anhang inzwischen wieder in einer
  * Aufgabe eingetragen (z. B. weil ein anderes Gerät die Aufgabe später geändert hat), bleibt
  * seine Datei erhalten.
@@ -95,7 +96,7 @@ export async function processPendingDeletes(store, cloud, now = Date.now()) {
       deleted++;
     } catch (e) {
       if (e.name === 'NetworkError' || e.isAuth) break; // später noch einmal
-      if (!store.fileDeleteFailed(p.fileId)) console.warn('Anhang konnte in pCloud nicht gelöscht werden', p.fileId, e);
+      if (!store.fileDeleteFailed(p.fileId)) console.warn('Anhang konnte in Dropbox nicht gelöscht werden', p.fileId, e);
     }
   }
   return deleted;

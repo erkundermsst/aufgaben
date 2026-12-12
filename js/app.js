@@ -3,7 +3,7 @@
 import { CONFIG } from '../config.js';
 import { Store, INBOX_ID, FILE_DELETE_GRACE_MS, newId } from './store.js';
 import { SyncEngine } from './sync.js';
-import { PCloud } from './pcloud.js';
+import { Dropbox } from './dropbox.js';
 import {
   todayStr, addDays, nextMonday, dueState, formatDue, formatLongDate, formatDateTime, formatSyncTime,
 } from './dates.js';
@@ -11,17 +11,25 @@ import { icon } from './icons.js';
 import {
   MAX_BYTES, safeFileName, formatSize, formatShortDate, fileKind, badgeText, cloudErrorText, processPendingDeletes,
 } from './attachments.js';
+import { parseQuery, matchTask } from './search.js';
+import {
+  badgeCount, badgeState, isAppleDevice, applyBadge, requestBadgePermission,
+} from './badge.js';
 
-const APP_VERSION = '1.1 · Anhänge';
+const APP_VERSION = '1.3 · Dropbox, größere Schrift';
 const UI_KEY = 'aufgaben.ui.v1';
+const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
   myday: { name: 'Mein Tag', icon: 'sun' },
   important: { name: 'Wichtig', icon: 'star' },
   planned: { name: 'Geplant', icon: 'calendar' },
 };
+const SEARCH = 'search';
+const FONT_SIZES = { m: 'Normal', l: 'Groß', xl: 'Sehr groß' };
+const DEFAULT_FONT_SIZE = 'l';
 
 const store = new Store();
-const cloud = new PCloud(CONFIG);
+const cloud = new Dropbox(CONFIG);
 const sync = new SyncEngine(store, cloud);
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -37,12 +45,27 @@ let route = { view: null, task: null };
 let renderedView;
 let detailStale = false;
 let prevHash = null;
+let routedHash = null;
+let searchQuery = readSession(SEARCH_KEY);
+let stepDraft = { taskId: null, text: '' }; // angefangener, noch nicht hinzugefügter Schritt
+
+function readSession(key) {
+  try { return sessionStorage.getItem(key) || ''; } catch { return ''; }
+}
+function saveSearch() {
+  try { sessionStorage.setItem(SEARCH_KEY, searchQuery); } catch { /* egal */ }
+}
 
 function readJson(key) {
   try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; }
 }
 function saveUi() {
   try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch { /* egal */ }
+}
+const fontSize = () => (FONT_SIZES[ui.fontSize] ? ui.fontSize : DEFAULT_FONT_SIZE);
+/** Schriftgröße gilt pro Gerät (z. B. am iPhone größer als am PC). */
+function applyFontSize() {
+  document.documentElement.dataset.fs = fontSize();
 }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
@@ -51,6 +74,7 @@ const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 // #/            Übersicht (nur Handy)
 // #/l/<ansicht> Liste oder Ansicht (myday, important, planned, Listen-ID)
 // #/l/<ansicht>/t/<aufgabe>  mit geöffneter Aufgabe
+// #/l/search    Suche (der Suchbegriff steht nicht in der Adresse, sondern im Sitzungsspeicher)
 
 const viewHref = (v) => `#/l/${encodeURIComponent(v)}`;
 const taskHref = (v, id) => `${viewHref(v)}/t/${encodeURIComponent(id)}`;
@@ -61,17 +85,18 @@ function parseHash() {
   return m ? { view: decodeURIComponent(m[1]), task: m[2] ? decodeURIComponent(m[2]) : null } : { view: null, task: null };
 }
 
-const viewExists = (v) => !!SMART[v] || !!store.list(v);
-const viewName = (v) => SMART[v]?.name ?? store.list(v)?.name ?? '';
+const viewExists = (v) => !!SMART[v] || v === SEARCH || !!store.list(v);
+const viewName = (v) => (v === SEARCH ? 'Suche' : SMART[v]?.name ?? store.list(v)?.name ?? '');
 const listName = (id) => store.list(id)?.name ?? store.list(INBOX_ID).name;
 
 function onRoute() {
+  if (location.hash !== routedHash) { prevHash = routedHash; routedHash = location.hash; }
   const r = parseHash();
   if (r.view && !viewExists(r.view)) { location.replace(wide.matches ? viewHref('myday') : '#/'); return; }
   if (!r.view && wide.matches) { location.replace(viewHref(viewExists(ui.lastView) ? ui.lastView : 'myday')); return; }
   if (r.task && !store.task(r.task)) { location.replace(viewHref(r.view)); return; }
   route = r;
-  if (r.view && ui.lastView !== r.view) { ui.lastView = r.view; saveUi(); }
+  if (r.view && r.view !== SEARCH && ui.lastView !== r.view) { ui.lastView = r.view; saveUi(); }
   document.body.classList.remove('route-home', 'route-list', 'route-task');
   document.body.classList.add(r.task ? 'route-task' : r.view ? 'route-list' : 'route-home');
   renderAll();
@@ -114,6 +139,7 @@ function renderSidebar() {
       <div class="brand"><img class="brand-logo" src="icons/icon-192.png" alt=""><span>Aufgaben</span></div>
       <button class="icon-btn" data-action="settings" aria-label="Einstellungen" title="Einstellungen">${icon('settings')}</button>
     </header>
+    <button class="search-open${route.view === SEARCH ? ' active' : ''}" data-action="open-search" title="Suchen (Strg + F)">${icon('search')}<span>Suchen</span></button>
     <div class="summary">
       <a class="sum-tile sum-overdue${c.overdue ? '' : ' zero'}" href="${viewHref('planned')}">
         <span class="sum-num">${c.overdue}</span><span class="sum-lbl">Überfällig</span></a>
@@ -134,18 +160,19 @@ function renderSidebar() {
     ${syncStatusHtml()}`;
   const nav = els.sidebar.querySelector('.nav');
   if (nav) nav.scrollTop = scroll;
+  applyBadge(badgeCount(c)); // Zahl auf dem App-Symbol, wo möglich
 }
 
 function syncText() {
   const s = sync.status;
-  if (!cloud.isConnected()) return cloud.isConfigured() ? 'Nur auf diesem Gerät · mit pCloud verbinden' : 'Nur auf diesem Gerät gespeichert';
+  if (!cloud.isConnected()) return cloud.isConfigured() ? `Nur auf diesem Gerät · mit ${cloud.label} verbinden` : 'Nur auf diesem Gerät gespeichert';
   switch (s.state) {
     case 'syncing': return s.at ? `Synchronisiert · ${formatSyncTime(s.at)}` : 'Synchronisiere …';
     case 'ok': return `Synchronisiert · ${formatSyncTime(s.at)}`;
     case 'offline': return 'Offline · Änderungen werden nachgeholt';
-    case 'auth': return 'pCloud-Anmeldung ungültig · neu verbinden';
+    case 'auth': return `${cloud.label}-Anmeldung ungültig · neu verbinden`;
     case 'error': return 'Sync-Fehler · Details in den Einstellungen';
-    default: return 'Mit pCloud verbunden';
+    default: return `Mit ${cloud.label} verbunden`;
   }
 }
 
@@ -159,6 +186,20 @@ function renderMainSkeleton() {
   renderedView = route.view;
   const v = route.view;
   if (!v) { els.main.innerHTML = ''; return; }
+  if (v === SEARCH) {
+    els.main.className = 'pane main view-search';
+    els.main.innerHTML = `
+    <header class="main-head search-head">
+      <button class="icon-btn back-btn" data-action="back-home" aria-label="Zurück zur Übersicht">${icon('back')}</button>
+      <label class="search-field">${icon('search')}
+        <input type="search" class="search-input" value="${esc(searchQuery)}" placeholder="Suchen" enterkeyhint="search"
+          autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="200" aria-label="Suchbegriff">
+      </label>
+    </header>
+    <div class="task-scroll"></div>`;
+    updateMainHeader();
+    return;
+  }
   els.main.className = `pane main view-${SMART[v] ? v : 'list'}`;
   els.main.innerHTML = `
     <header class="main-head">
@@ -181,6 +222,7 @@ function renderMainSkeleton() {
 function updateMainHeader() {
   const v = route.view;
   if (!v) { document.title = 'Aufgaben'; return; }
+  if (v === SEARCH) { document.title = 'Suche – Aufgaben'; return; }
   els.main.querySelector('.view-name').textContent = viewName(v);
   els.main.querySelector('.view-sub').textContent = v === 'myday' ? formatLongDate(new Date()) : '';
   document.title = `${viewName(v)} – Aufgaben`;
@@ -188,6 +230,7 @@ function updateMainHeader() {
 
 function tasksForView(v) {
   const all = store.tasks();
+  if (v === SEARCH) return [];
   if (v === 'myday') return all.filter((t) => t.myDay === today);
   if (v === 'important') return all.filter((t) => t.important);
   if (v === 'planned') return all.filter((t) => t.due);
@@ -201,6 +244,7 @@ function renderTaskList() {
   const box = els.main.querySelector('.task-scroll');
   if (!box || !route.view) return;
   const v = route.view;
+  if (v === SEARCH) { setListHtml(box, searchResultsHtml()); return; }
   const all = tasksForView(v);
   const open = all.filter((t) => !t.done);
   const done = all.filter((t) => t.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
@@ -226,24 +270,62 @@ function renderTaskList() {
   }
 
   if (!open.length) html += emptyState(v, done.length);
+  html += doneSection(v, done.length, () => done.map((t) => taskRow(t, showList)).join(''));
+  setListHtml(box, html);
+}
 
-  if (done.length) {
-    const show = !!ui.showDone[v];
-    html += `<button class="done-toggle" data-action="toggle-show-done" aria-expanded="${show}">`
-      + `${icon(show ? 'chevronDown' : 'chevronRight')}<span>Erledigt</span><span class="count">${done.length}</span></button>`;
-    if (show) html += `<ul class="tasks done-list">${done.map((t) => taskRow(t, showList)).join('')}</ul>`;
-  }
-
+function setListHtml(box, html) {
   const scroll = box.scrollTop;
   box.innerHTML = html;
   box.scrollTop = scroll;
 }
 
-function taskRow(t, showList) {
+/** Aufklappbarer Bereich „Erledigt“. rows() liefert die Zeilen erst, wenn er aufgeklappt ist. */
+function doneSection(v, n, rows) {
+  if (!n) return '';
+  const show = !!ui.showDone[v];
+  return `<button class="done-toggle" data-action="toggle-show-done" aria-expanded="${show}">`
+    + `${icon(show ? 'chevronDown' : 'chevronRight')}<span>Erledigt</span><span class="count">${n}</span></button>`
+    + (show ? `<ul class="tasks done-list">${rows()}</ul>` : '');
+}
+
+const HINT_LABEL = { note: 'Notiz', step: 'Schritt', att: 'Anhang' };
+
+function searchResultsHtml() {
+  const words = parseQuery(searchQuery);
+  if (!words.length) {
+    return `<div class="empty">${icon('search')}<p class="empty-title">Aufgaben durchsuchen</p>`
+      + '<p>Gesucht wird in allen Listen: in Titeln, Notizen, Schritten und Namen von Anhängen.</p></div>';
+  }
+  const hits = [];
+  for (const t of store.tasks()) {
+    const m = matchTask(t, words);
+    if (m) hits.push({ t, m });
+  }
+  const order = (a, b) => a.m.rank - b.m.rank || b.t.createdAt - a.t.createdAt;
+  const open = hits.filter((h) => !h.t.done).sort(order);
+  const done = hits.filter((h) => h.t.done).sort(order);
+  const row = (h) => taskRow(h.t, true, h.m.hint);
+  if (!hits.length) {
+    return `<div class="empty">${icon('search')}<p class="empty-title">Keine Treffer für „${esc(searchQuery.trim())}“</p>`
+      + '<p>Prüfen Sie die Schreibweise oder suchen Sie nach einem anderen Wort.</p></div>';
+  }
+  return `<p class="search-count">${hits.length === 1 ? '1 Treffer' : `${hits.length} Treffer`}`
+    + `${done.length ? `, davon ${done.length} erledigt` : ''}</p>`
+    + (open.length ? `<ul class="tasks">${open.map(row).join('')}</ul>` : '')
+    + doneSection(SEARCH, done.length, () => done.map(row).join(''));
+}
+
+function taskRow(t, showList, hint = null) {
   const ds = dueState(t, today);
   const meta = [];
   if (showList) meta.push(`<span class="meta-list">${esc(listName(t.listId))}</span>`);
   if (t.myDay === today && route.view !== 'myday') meta.push(`<span class="meta-myday">${icon('sun')}Mein Tag</span>`);
+  const steps = t.steps || [];
+  if (steps.length) {
+    const nDone = steps.filter((s) => s.done).length;
+    meta.push(`<span class="meta-steps${nDone === steps.length ? ' all' : ''}" title="Schritte">${nDone} von ${steps.length}</span>`);
+  }
   if (t.due) {
     meta.push(`<span class="meta-due ${ds || ''}">${icon('calendar')}${ds === 'overdue' ? 'Überfällig · ' : ''}${esc(formatDue(t.due, today))}</span>`);
   }
@@ -258,6 +340,7 @@ function taskRow(t, showList) {
     <a class="task-body" href="${taskHref(route.view, t.id)}">
       <span class="task-title">${esc(t.title)}</span>
       ${metaHtml ? `<span class="task-meta">${metaHtml}</span>` : ''}
+      ${hint ? `<span class="task-hint"><b>${HINT_LABEL[hint.kind]}:</b> ${esc(hint.text)}</span>` : ''}
     </a>
     <button class="star${t.important ? ' on' : ''}" data-action="toggle-star" aria-label="Wichtig" aria-pressed="${t.important}">${icon('star', t.important ? 'filled' : '')}</button>
   </li>`;
@@ -275,7 +358,7 @@ function emptyState(v, doneCount) {
   return `<div class="empty">${icon(ic)}<p class="empty-title">${title}</p><p>${text}</p></div>`;
 }
 
-function renderDetail() {
+function renderDetail(force = false) {
   const t = route.task ? store.task(route.task) : null;
   document.body.classList.toggle('has-detail', !!t);
   if (!t) {
@@ -283,14 +366,17 @@ function renderDetail() {
     els.detail.dataset.id = '';
     return;
   }
-  // Nicht neu zeichnen, während in Titel oder Notiz getippt wird
+  // Nicht neu zeichnen, während in Titel, Notiz oder einem Schritt getippt wird
   const active = document.activeElement;
-  if (els.detail.dataset.id === t.id && els.detail.contains(active) && active.matches('textarea, input[type="text"]')) {
+  const sameTask = els.detail.dataset.id === t.id;
+  if (!force && sameTask && els.detail.contains(active) && active.matches('textarea, input[type="text"]')) {
     detailStale = true;
     return;
   }
   detailStale = false;
+  const scroll = sameTask ? els.detail.querySelector('.detail-scroll')?.scrollTop || 0 : 0;
   els.detail.dataset.id = t.id;
+  const steps = t.steps || [];
   const ds = dueState(t, today);
   const inMyDay = t.myDay === today;
   const dueLabel = t.due
@@ -304,10 +390,17 @@ function renderDetail() {
       <button class="icon-btn close-btn" data-action="close-detail" aria-label="Schließen" title="Schließen">${icon('close')}</button>
     </header>
     <div class="detail-scroll">
-      <div class="card title-card${t.done ? ' done' : ''}">
-        <button class="check" data-action="toggle-done" aria-label="${t.done ? 'Als nicht erledigt markieren' : 'Als erledigt markieren'}" aria-pressed="${t.done}">${icon('check')}</button>
-        <textarea class="title-input" data-field="title" rows="1" maxlength="500" aria-label="Titel der Aufgabe">${esc(t.title)}</textarea>
-        <button class="star${t.important ? ' on' : ''}" data-action="toggle-star" aria-label="Wichtig" aria-pressed="${t.important}">${icon('star', t.important ? 'filled' : '')}</button>
+      <div class="card task-card">
+        <div class="title-card${t.done ? ' done' : ''}">
+          <button class="check" data-action="toggle-done" aria-label="${t.done ? 'Als nicht erledigt markieren' : 'Als erledigt markieren'}" aria-pressed="${t.done}">${icon('check')}</button>
+          <textarea class="title-input" data-field="title" rows="1" maxlength="500" aria-label="Titel der Aufgabe">${esc(t.title)}</textarea>
+          <button class="star${t.important ? ' on' : ''}" data-action="toggle-star" aria-label="Wichtig" aria-pressed="${t.important}">${icon('star', t.important ? 'filled' : '')}</button>
+        </div>
+        ${steps.length ? `<ul class="steps" aria-label="Schritte">${steps.map(stepRow).join('')}</ul>` : ''}
+        <form class="add-step" autocomplete="off">
+          <span class="add-step-plus" aria-hidden="true">${icon('plus')}</span>
+          <input type="text" name="stepTitle" value="${esc(stepDraft.taskId === t.id ? stepDraft.text : '')}" placeholder="${steps.length ? 'Nächster Schritt' : 'Schritt hinzufügen'}" maxlength="500" enterkeyhint="enter" aria-label="Neuer Schritt">
+        </form>
       </div>
 
       <div class="card">
@@ -344,7 +437,17 @@ function renderDetail() {
       <button class="icon-btn danger" data-action="delete-task" aria-label="Aufgabe löschen" title="Aufgabe löschen">${icon('trash')}</button>
     </footer>`;
   autosize(els.detail.querySelector('.title-input'));
+  for (const el of els.detail.querySelectorAll('.step-input')) autosize(el);
+  if (scroll) els.detail.querySelector('.detail-scroll').scrollTop = scroll;
   prefetchLinks(t);
+}
+
+function stepRow(s) {
+  return `<li class="step${s.done ? ' done' : ''}" data-step="${esc(s.id)}">
+          <button class="check" data-action="toggle-step" aria-label="${s.done ? 'Schritt als nicht erledigt markieren' : 'Schritt als erledigt markieren'}" aria-pressed="${s.done}">${icon('check')}</button>
+          <textarea class="step-input" rows="1" maxlength="500" enterkeyhint="done" aria-label="Schritt">${esc(s.title)}</textarea>
+          <button class="icon-btn step-del" data-action="delete-step" aria-label="Schritt „${esc(s.title)}“ löschen" title="Schritt löschen">${icon('close')}</button>
+        </li>`;
 }
 
 // ---------- Anhänge (Darstellung) ----------
@@ -397,7 +500,7 @@ function updateUploadRow(u) {
 }
 
 // ---------- Anhänge (Links zum Öffnen) ----------
-// pCloud liefert pro Datei einen zeitlich begrenzten Link. Er wird beim Öffnen der Aufgabe
+// Die Cloud liefert pro Datei einen zeitlich begrenzten Link. Er wird beim Öffnen der Aufgabe
 // schon geholt, damit ein Antippen den Anhang sofort öffnet (wichtig fürs iPhone).
 
 const linkCache = new Map(); // fileId → { url, until }
@@ -463,8 +566,125 @@ function deleteTaskWithUndo(id) {
   // Sofort ersetzen statt history.back(): das läuft zeitversetzt und könnte sich mit dem nächsten Tippen überschneiden
   if (route.task === id) location.replace(viewHref(route.view));
   toast(`„${trunc(t.title, 40)}“ gelöscht`, 'Rückgängig', () => store.restoreTask(t));
-  // Nach Ablauf der Frist die Anhänge in pCloud löschen (der Abgleich stößt das Aufräumen an)
+  // Nach Ablauf der Frist die Anhänge in der Cloud löschen (der Abgleich stößt das Aufräumen an)
   if (t.attachments?.length) setTimeout(() => sync.sync('cleanup'), FILE_DELETE_GRACE_MS + 1000);
+}
+
+// ---------- Schritte ----------
+
+function addStep(form) {
+  const input = form.elements.stepTitle;
+  const taskId = els.detail.dataset.id;
+  if (!store.addStep(taskId, input.value)) { input.focus(); return; }
+  stepDraft = { taskId: null, text: '' };
+  // Gleich neu zeichnen (sonst erst nach dem Verlassen des Felds) und im Feld bleiben,
+  // damit man den nächsten Schritt direkt eintippen kann
+  renderDetail(true);
+  const next = els.detail.querySelector('.add-step input');
+  next?.focus();
+  next?.scrollIntoView({ block: 'nearest' });
+}
+
+const stepOf = (taskId, stepId) => store.task(taskId)?.steps?.find((s) => s.id === stepId) || null;
+
+function commitStep(el) {
+  const taskId = els.detail.dataset.id;
+  const stepId = el.closest('[data-step]')?.dataset.step;
+  const s = stepOf(taskId, stepId);
+  if (!s) return;
+  const title = el.value.replace(/\s+/g, ' ').trim();
+  if (!title) { el.value = s.title; return; } // leer lassen geht nicht: alter Titel bleibt
+  store.updateStep(taskId, stepId, { title });
+}
+
+function toggleStep(taskId, stepId) {
+  const s = stepOf(taskId, stepId);
+  if (s) store.updateStep(taskId, stepId, { done: !s.done });
+}
+
+function deleteStep(taskId, stepId) {
+  const removed = store.removeStep(taskId, stepId);
+  if (!removed) return;
+  toast(`Schritt „${trunc(removed.step.title, 40)}“ gelöscht`, 'Rückgängig', () => store.insertStep(taskId, removed.step, removed.index));
+}
+
+// ---------- Suche ----------
+
+/**
+ * Öffnet die Suche und setzt den Cursor ins Suchfeld. Läuft direkt im Antippen ab (ohne Umweg
+ * über die Adresszeile), sonst öffnet das iPhone die Tastatur nicht.
+ */
+function openSearch() {
+  if (route.view !== SEARCH || route.task) {
+    history.pushState(null, '', viewHref(SEARCH));
+    onRoute();
+  }
+  const input = els.main.querySelector('.search-input');
+  if (!input) return;
+  input.focus();
+  input.select();
+}
+
+function onSearchInput(el) {
+  searchQuery = el.value;
+  saveSearch();
+  renderTaskList();
+}
+
+// ---------- Zahl auf dem App-Symbol ----------
+
+/** Beim ersten Start in der iPhone-App: erklären und um Erlaubnis bitten (nur einmal von selbst). */
+function maybeAskBadge() {
+  if (ui.badgeAsked || badgeState() !== 'ask' || els.dialog.open) return;
+  ui.badgeAsked = true;
+  saveUi();
+  const c = store.counts(today);
+  const n = badgeCount(c);
+  showDialog(`
+    <div class="dlg badge-dlg">
+      <div class="badge-demo" aria-hidden="true"><img src="icons/icon-192.png" alt=""><span>${n || 3}</span></div>
+      <h2>Zahl auf dem App-Symbol</h2>
+      <p>Die App kann auf ihrem Symbol anzeigen, wie viele Aufgaben <b>heute fällig</b> oder <b>überfällig</b> sind${n ? ` – im Moment ${n}` : ''}.</p>
+      <p>Dafür verlangt Apple die Erlaubnis für Mitteilungen. Die App schickt Ihnen <b>keine</b> Mitteilungen; die Erlaubnis dient nur der Zahl am Symbol.</p>
+      <p class="small">Sie können das später in den Einstellungen der App ändern.</p>
+      <div class="dlg-actions">
+        <button type="button" class="btn" data-dlg-close="">Später</button>
+        <button type="button" class="btn primary" data-action="allow-badge">Erlauben</button>
+      </div>
+    </div>`);
+}
+
+async function allowBadge() {
+  const asking = requestBadgePermission(); // muss sofort beim Antippen starten
+  if (els.dialog.querySelector('.badge-dlg')) els.dialog.close('');
+  const result = await asking;
+  renderSidebar(); // setzt die Zahl, falls jetzt erlaubt
+  rerenderSettings();
+  if (result === 'granted') toast('Die Zahl auf dem App-Symbol ist eingeschaltet.');
+  else if (result === 'denied') toast('Ohne Erlaubnis zeigt das Symbol keine Zahl. Ändern: Einstellungen der App.', null, null, 9000);
+}
+
+function badgeSettingsHtml() {
+  const state = badgeState();
+  const n = badgeCount(store.counts(today));
+  const apple = isAppleDevice(navigator);
+  const texts = {
+    on: `<p class="set-ok">Eingeschaltet – im Moment ${n === 1 ? '1 Aufgabe' : `${n} Aufgaben`}.</p>
+      <p class="small">Die Zahl wird aktualisiert, wenn die App geöffnet ist. Wird über Nacht eine Aufgabe überfällig, zeigt das Symbol das erst nach dem nächsten Öffnen.</p>`,
+    ask: `<p class="small">Dafür verlangt Apple die Erlaubnis für Mitteilungen. Die App schickt keine Mitteilungen.</p>
+      <div class="btn-row"><button type="button" class="btn primary" data-action="allow-badge">Erlauben</button></div>`,
+    denied: '<p class="small">Die Erlaubnis für Mitteilungen ist abgelehnt. Einschalten können Sie sie in den iPhone-Einstellungen unter <b>Mitteilungen → Aufgaben</b>.</p>',
+    'not-installed': apple
+      ? '<p class="small">Geht nur in der App vom Home-Bildschirm (Safari → Teilen → „Zum Home-Bildschirm“), nicht im normalen Safari-Fenster.</p>'
+      : '<p class="small">Geht nur, wenn die App installiert ist (Chrome oder Edge: Symbol „App installieren“ rechts in der Adressleiste).</p>',
+    unsupported: '<p class="small">Dieser Browser kann keine Zahl auf dem App-Symbol anzeigen. Die Zähler „Überfällig“ und „Heute fällig“ in der App gibt es trotzdem.</p>',
+  };
+  return `
+    <section class="set-sec badge-sec">
+      <h3>${icon('appBadge')}Zahl auf dem App-Symbol</h3>
+      <p class="small">Heute fällige und überfällige Aufgaben.</p>
+      ${texts[state]}
+    </section>`;
 }
 
 // ---------- Anhänge ----------
@@ -491,8 +711,8 @@ function pickFiles(taskId) {
 
 async function needCloud() {
   const ok = await confirmDialog({
-    title: 'pCloud-Verbindung nötig',
-    text: `Anhänge werden in Ihrer pCloud gespeichert (Ordner ${cloud.attFolder}). Verbinden Sie die App dazu zuerst mit pCloud.`,
+    title: `${cloud.label}-Verbindung nötig`,
+    text: `Anhänge werden in Ihrer ${cloud.label} gespeichert (Ordner ${cloud.attFolderLabel}). Verbinden Sie die App dazu zuerst mit ${cloud.label}.`,
     ok: 'Zu den Einstellungen',
   });
   if (ok) openSettings();
@@ -532,7 +752,7 @@ async function addFiles(taskId, files) {
       }
     } catch (e) {
       uploads.delete(u.id);
-      toast(`„${trunc(u.name, 30)}“ wurde nicht hochgeladen. ${cloudErrorText(e)}`, null, null, 10000);
+      toast(`„${trunc(u.name, 30)}“ wurde nicht hochgeladen. ${cloudErrorText(e, cloud.label)}`, null, null, 10000);
     }
     renderDetail();
   }
@@ -564,14 +784,14 @@ async function openAttachment(taskId, attId) {
     box.querySelector('a.btn').focus();
   } catch (e) {
     if (!box.isConnected) return;
-    const missing = e.code === 2009;
+    const missing = e.code === 'path/not_found';
     box.querySelector('.att-dlg-msg').textContent = missing
-      ? 'Diese Datei gibt es in pCloud nicht mehr.'
-      : `Der Anhang lässt sich gerade nicht öffnen. ${cloudErrorText(e)}`;
+      ? `Diese Datei gibt es in ${cloud.label} nicht mehr.`
+      : `Der Anhang lässt sich gerade nicht öffnen. ${cloudErrorText(e, cloud.label)}`;
     box.querySelector('.dlg-actions').innerHTML = missing
       ? `<button type="button" class="btn" data-dlg-close="">Schließen</button>
          <button type="button" class="btn danger" data-dlg-close="remove">Anhang entfernen</button>`
-      : `<a class="btn btn-link" href="${esc(cloud.webUrl())}" target="_blank" rel="noopener noreferrer" data-dlg-close="">In pCloud öffnen</a>
+      : `<a class="btn btn-link" href="${esc(cloud.webUrl())}" target="_blank" rel="noopener noreferrer" data-dlg-close="">In ${esc(cloud.label)} öffnen</a>
          <button type="button" class="btn primary" data-dlg-close="">OK</button>`;
   }
   if ((await closed) === 'remove') store.removeAttachment(taskId, attId);
@@ -582,7 +802,7 @@ async function deleteAttachment(taskId, attId) {
   if (!att) return;
   const ok = await confirmDialog({
     title: 'Anhang löschen?',
-    text: `„${att.name}“ wird aus der Aufgabe entfernt und in pCloud gelöscht.`,
+    text: `„${att.name}“ wird aus der Aufgabe entfernt und in ${cloud.label} gelöscht.`,
     ok: 'Löschen',
     danger: true,
   });
@@ -590,11 +810,11 @@ async function deleteAttachment(taskId, attId) {
 }
 
 let cleaning = null;
-/** Dateien gelöschter Anhänge in pCloud entfernen (nach jedem erfolgreichen Abgleich). */
+/** Dateien gelöschter Anhänge in der Cloud entfernen (nach jedem erfolgreichen Abgleich). */
 function cleanupFiles() {
   if (cleaning) return;
   cleaning = processPendingDeletes(store, cloud)
-    .catch((e) => console.warn('Aufräumen in pCloud fehlgeschlagen', e))
+    .catch((e) => console.warn(`Aufräumen in ${cloud.label} fehlgeschlagen`, e))
     .finally(() => { cleaning = null; });
 }
 
@@ -756,9 +976,6 @@ function sheetDialog(title, items) {
 function settingsHtml() {
   const s = sync.status;
   const connected = cloud.isConnected();
-  const detected = cloud.detectedRegion();
-  const region = cloud.regionSetting();
-  const opt = (v, label) => `<option value="${v}"${region === v ? ' selected' : ''}>${label}</option>`;
   return `
   <div class="dlg settings">
     <header class="dlg-head">
@@ -767,23 +984,15 @@ function settingsHtml() {
     </header>
 
     <section class="set-sec">
-      <h3>${icon('cloud')}pCloud-Synchronisierung</h3>
-      ${cloud.isConfigured() ? '' : '<p class="note-warn">Noch nicht eingerichtet: In der Datei <code>config.js</code> fehlt die Client-ID Ihrer pCloud-App (siehe Anleitung, Schritt 4).</p>'}
+      <h3>${icon('cloud')}Dropbox-Synchronisierung</h3>
+      ${cloud.isConfigured() ? '' : '<p class="note-warn">Noch nicht eingerichtet: In der Datei <code>config.js</code> fehlt der App key Ihrer Dropbox-App (siehe Anleitung, Schritt 4 und 5).</p>'}
       ${connected ? `
         <p class="set-status state-${s.state}">${esc(syncText())}</p>
         <p class="set-error"${(s.state === 'error' || s.state === 'auth') && s.message ? '' : ' hidden'}>${esc(s.message)}</p>
         <dl class="kv">
           <dt>Konto</dt><dd>${esc(cloud.auth.email || '–')}</dd>
-          <dt>Rechenzentrum</dt><dd>${esc(cloud.regionLabel())}</dd>
-          <dt>Ordner</dt><dd>${esc(cloud.folder)}</dd>
+          <dt>Ordner</dt><dd>${esc(cloud.folderLabel)}</dd>
         </dl>
-        <label class="field">Rechenzentrum
-          <select data-setting="region">
-            ${opt('auto', `Automatisch${detected ? ` (erkannt: ${detected === 'eu' ? 'Europa' : 'USA'})` : ''}`)}
-            ${opt('us', 'USA (api.pcloud.com)')}
-            ${opt('eu', 'Europa (eapi.pcloud.com)')}
-          </select>
-        </label>
         <div class="btn-row">
           <button type="button" class="btn primary" data-action="sync-now">Jetzt synchronisieren</button>
           <button type="button" class="btn" data-action="self-test">Verbindung testen</button>
@@ -792,19 +1001,28 @@ function settingsHtml() {
         </div>
         <div class="selftest"></div>
       ` : `
-        <p>Ihre Aufgaben liegen im Moment nur auf diesem Gerät. Verbinden Sie die App mit pCloud, damit alle Geräte denselben Stand haben.</p>
+        <p>Ihre Aufgaben liegen im Moment nur auf diesem Gerät. Verbinden Sie die App mit Dropbox, damit alle Geräte denselben Stand haben.</p>
         <div class="btn-row">
-          <button type="button" class="btn primary" data-action="connect"${cloud.isConfigured() ? '' : ' disabled'}>Mit pCloud verbinden</button>
+          <button type="button" class="btn primary" data-action="connect"${cloud.isConfigured() ? '' : ' disabled'}>Mit Dropbox verbinden</button>
         </div>
       `}
     </section>
 
     <section class="set-sec">
+      <h3>${icon('textSize')}Schriftgröße</h3>
+      <div class="seg" role="radiogroup" aria-label="Schriftgröße">
+        ${Object.entries(FONT_SIZES).map(([k, label]) => `<button type="button" class="seg-btn seg-${k}${fontSize() === k ? ' on' : ''}" role="radio" aria-checked="${fontSize() === k}" data-action="font-size" data-size="${k}">${label}</button>`).join('')}
+      </div>
+      <p class="small">Gilt nur für dieses Gerät.</p>
+    </section>
+    ${badgeSettingsHtml()}
+
+    <section class="set-sec">
       <h3>Einrichtung</h3>
-      <p class="small">Weiterleitungs-URL (so in der pCloud-App eintragen):</p>
+      <p class="small">Weiterleitungs-URL (so in der Dropbox-App unter „Redirect URIs“ eintragen):</p>
       <div class="copy-row"><code>${esc(cloud.redirectUri())}</code>
         <button type="button" class="btn small" data-action="copy" data-copy="${esc(cloud.redirectUri())}">Kopieren</button></div>
-      <p class="small">Client-ID: ${cloud.isConfigured() ? `<code>${esc(cloud.clientId)}</code>` : '<em>fehlt</em>'}</p>
+      <p class="small">App key: ${cloud.isConfigured() ? `<code>${esc(cloud.clientId)}</code>` : '<em>fehlt</em>'}</p>
     </section>
 
     <section class="set-sec">
@@ -849,13 +1067,13 @@ function refreshSettingsStatus() {
 }
 
 function connect() {
-  try { cloud.login(); } catch (e) { toast(e.message, null, null, 8000); }
+  cloud.login().catch((e) => toast(e.message, null, null, 8000));
 }
 
 async function disconnect() {
   const ok = await confirmDialog({
-    title: 'Verbindung zu pCloud trennen?',
-    text: 'Ihre Aufgaben bleiben auf diesem Gerät und in pCloud erhalten, werden aber nicht mehr abgeglichen.',
+    title: `Verbindung zu ${cloud.label} trennen?`,
+    text: `Ihre Aufgaben bleiben auf diesem Gerät und in ${cloud.label} erhalten, werden aber nicht mehr abgeglichen.`,
     ok: 'Trennen',
     danger: true,
   });
@@ -886,7 +1104,7 @@ function showCode() {
 
 function enterCode() {
   els.dialog.querySelector('.code-box').innerHTML = `
-    <textarea class="code" rows="3" placeholder="Code hier einfügen (beginnt mit AUFG1.)"></textarea>
+    <textarea class="code" rows="3" placeholder="Code hier einfügen (beginnt mit AUFG)"></textarea>
     <button type="button" class="btn primary small" data-action="apply-code">Übernehmen</button>`;
   els.dialog.querySelector('.code-box textarea').focus();
 }
@@ -895,7 +1113,7 @@ async function applyCode() {
   const text = els.dialog.querySelector('.code-box textarea')?.value || '';
   try {
     await cloud.importCode(text);
-    toast('Mit pCloud verbunden');
+    toast(`Mit ${cloud.label} verbunden`);
     rerenderSettings();
     renderSidebar();
     sync.sync('code');
@@ -942,6 +1160,13 @@ document.addEventListener('click', (e) => {
 
   const el = target.closest('[data-action]');
   if (!el) return;
+  // Steht der Cursor noch in einem Textfeld der Details (z. B. „Schritt hinzufügen“), erst das Feld
+  // verlassen: Sonst wartet die Anzeige mit dem Neuzeichnen, bis das Feld verlassen wird. Auf dem
+  // iPhone bekommt ein angetippter Knopf den Cursor nicht von selbst.
+  const typing = document.activeElement;
+  if (typing !== el && els.detail.contains(el) && els.detail.contains(typing) && typing.matches('textarea, input[type="text"]')) {
+    typing.blur();
+  }
   const id = el.closest('[data-id]')?.dataset.id;
   switch (el.dataset.action) {
     case 'toggle-done': toggleDone(id, el); break;
@@ -963,6 +1188,18 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'delete-att': deleteAttachment(id, el.dataset.att); break;
+    case 'toggle-step': toggleStep(id, el.closest('[data-step]')?.dataset.step); break;
+    case 'delete-step': deleteStep(id, el.closest('[data-step]')?.dataset.step); break;
+    case 'open-search': openSearch(); break;
+    case 'allow-badge': allowBadge(); break;
+    case 'font-size': {
+      ui.fontSize = el.dataset.size;
+      saveUi();
+      applyFontSize();
+      rerenderSettings();
+      renderDetail(true); // Höhe von Titel und Schritten neu berechnen
+      break;
+    }
     case 'toggle-show-done': ui.showDone[route.view] = !ui.showDone[route.view]; saveUi(); renderTaskList(); break;
     case 'back-home': goBack('#/'); break;
     case 'close-detail': goBack(viewHref(route.view)); break;
@@ -982,35 +1219,37 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('submit', (e) => {
-  if (!e.target.classList.contains('add-task')) return;
-  e.preventDefault();
-  addTask(e.target);
+  if (e.target.classList.contains('add-task')) { e.preventDefault(); addTask(e.target); }
+  if (e.target.classList.contains('add-step')) { e.preventDefault(); addStep(e.target); }
 });
 
 document.addEventListener('input', (e) => {
   const t = e.target;
+  if (t.classList.contains('search-input')) { onSearchInput(t); return; }
+  if (t.name === 'stepTitle') stepDraft = { taskId: els.detail.dataset.id, text: t.value };
   if (t.name === 'taskTitle') t.form.classList.toggle('has-text', !!t.value.trim());
-  if (t.classList.contains('title-input')) autosize(t);
+  if (t.classList.contains('title-input') || t.classList.contains('step-input')) autosize(t);
   if (t.matches('#detail textarea[data-field]')) scheduleCommit(t);
 });
 
 document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.matches('#detail [data-field]')) commitField(t);
-  if (t.matches('[data-setting="region"]')) {
-    cloud.setRegion(t.value);
-    rerenderSettings();
-    sync.sync('region');
-  }
+  if (t.matches('#detail .step-input')) commitStep(t);
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target.classList?.contains('title-input')) { e.preventDefault(); e.target.blur(); }
+  const t = e.target;
+  if (e.key === 'Enter' && (t.classList?.contains('title-input') || t.classList?.contains('step-input'))) { e.preventDefault(); t.blur(); return; }
+  if (e.key === 'Enter' && t.classList?.contains('search-input')) { t.blur(); return; } // Tastatur schließen, Treffer stehen schon da
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && !els.dialog.open) { e.preventDefault(); openSearch(); return; }
+  if (e.key === 'Escape' && t.classList?.contains('search-input') && t.value) { t.value = ''; onSearchInput(t); e.preventDefault(); return; }
   if (e.key === 'Escape' && route.task && !els.dialog.open) goBack(viewHref(route.view));
 });
 
 els.detail.addEventListener('focusout', (e) => {
   if (e.target.matches('textarea[data-field]')) commitField(e.target);
+  if (e.target.matches('.step-input')) commitStep(e.target);
   setTimeout(() => {
     if (detailStale && !els.detail.contains(document.activeElement)) renderDetail();
   }, 0);
@@ -1027,6 +1266,8 @@ function checkDay() {
 // ================= Start =================
 
 function init() {
+  applyFontSize();
+  // Rückkehr von der Dropbox-Anmeldung? Dann wird der Schlüssel gerade abgeholt (Promise)
   const redirect = cloud.handleRedirect();
 
   store.addEventListener('change', (e) => {
@@ -1045,22 +1286,27 @@ function init() {
     filePicker.value = '';
     if (files.length && pickerTaskId) addFiles(pickerTaskId, files);
   });
-  window.addEventListener('hashchange', (e) => {
-    prevHash = new URL(e.oldURL).hash;
-    onRoute();
-  });
+  // hashchange: Links und Adresszeile; popstate: Zurück zu einem Schritt, der per pushState entstand (Suche)
+  const routeIfChanged = () => { if (location.hash !== routedHash) onRoute(); };
+  window.addEventListener('hashchange', routeIfChanged);
+  window.addEventListener('popstate', routeIfChanged);
   wide.addEventListener('change', onRoute);
   onRoute();
+  setTimeout(maybeAskBadge, 1500);
 
-  if (redirect?.ok) {
-    toast('Mit pCloud verbunden – Ihre Aufgaben werden abgeglichen.');
-    (redirect.needsRegion ? cloud.detectRegion() : cloud.refreshUserInfo())
-      .catch(() => {})
-      .finally(() => sync.sync('login'));
-  } else {
-    if (redirect?.error) toast(redirect.error, null, null, 12000);
-    sync.sync('start');
-  }
+  Promise.resolve(redirect).then((r) => {
+    if (r?.ok) {
+      toast(`Mit ${cloud.label} verbunden – Ihre Aufgaben werden abgeglichen.`);
+      renderSidebar();
+      rerenderSettings();
+      cloud.refreshUserInfo()
+        .catch(() => {})
+        .finally(() => sync.sync('login'));
+    } else {
+      if (r?.error) toast(r.error, null, null, 12000);
+      sync.sync('start');
+    }
+  });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
