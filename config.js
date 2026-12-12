@@ -6,7 +6,7 @@
 
 export const CONFIG = {
   // App key Ihrer Dropbox-App, z. B. "a1b2c3d4e5f6g7h"
-  dropboxAppKey: "",
+  dropboxAppKey: "13oaoam9wkk52vj",
 
   // Unterordner im App-Ordner von Dropbox (leer = direkt im App-Ordner)
   dropboxFolder: "",
