@@ -16,14 +16,14 @@ import {
   presetRepeat, repeatLabel, normalizeRepeat, UNIT_NAMES, WEEKDAYS,
 } from './repeat.js';
 import {
-  GraphClient, loadLists, loadTasks, loadAttachments, planImport, importableLists, isDefaultList,
+  GraphClient, loadLists, loadTasks, loadAttachments, attachmentId, planImport, importableLists, isDefaultList,
 } from './msimport.js';
 import {
   badgeCount, badgeState, isAppleDevice, applyBadge, requestBadgePermission,
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.6 · Mehrere Aufgaben bearbeiten';
+const APP_VERSION = '1.6.1 · Anhänge nachholen';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -1050,7 +1050,8 @@ async function msImport() {
         <h2>Was soll übernommen werden?</h2>
         <div class="imp-lists">${rows || '<p class="small">In Microsoft To Do wurden keine Listen gefunden.</p>'}</div>
         <label class="imp-list imp-done"><input type="checkbox" name="done"><span class="imp-name">Erledigte Aufgaben auch übernehmen</span></label>
-        <p class="small">Gibt es hier schon eine Liste mit demselben Namen, kommen die Aufgaben dort hinein.</p>
+        <p class="small">Gibt es hier schon eine Liste mit demselben Namen, kommen die Aufgaben dort hinein.
+          Schon übernommene Aufgaben werden nicht doppelt angelegt, fehlende Anhänge werden nachgeholt.</p>
         <div class="dlg-actions">${cancelBtn()}<button type="submit" class="btn primary"${rows ? '' : ' disabled'}>Übernehmen</button></div>
       </form>`);
     const form = box.querySelector('form');
@@ -1068,24 +1069,31 @@ async function msImport() {
   // Schritt 4: übernehmen
   const plan = planImport(store.lists(), data, { ...choice, inboxId: INBOX_ID });
   const result = store.importRecords(plan.lists, plan.tasks);
-  const jobs = plan.attachmentJobs.filter((j) => result.addedIds.has(j.taskId));
+  // Anhänge: für neue und schon früher übernommene Aufgaben (so lassen sich fehlende nachholen)
+  const jobs = plan.attachmentJobs.filter((j) => store.task(j.taskId));
   let attOk = 0;
   let attFailed = 0;
+  let attLastError = '';
+  let attStop = null; // Microsoft verweigert die Anhänge oder der Schlüssel ist abgelaufen
   const attSkipped = cloud.isConnected() ? 0 : jobs.length;
   if (cloud.isConnected()) {
     for (const [i, job] of jobs.entries()) {
+      if (!open) break;
       progress('Übernahme aus Microsoft To Do', `Übertrage Anhänge nach Dropbox: Aufgabe ${i + 1} von ${jobs.length} …`);
+      const have = (gid) => !!store.task(job.taskId)?.attachments?.some((a) => a.id === attachmentId(gid));
       try {
-        for (const a of await loadAttachments(client, job.graphListId, job.graphTaskId)) {
+        for (const a of await loadAttachments(client, job.graphListId, job.graphTaskId, have)) {
           const { meta } = await cloud.uploadAttachment(a.blob, safeFileName(a.name));
           const ok = store.addAttachment(job.taskId, {
-            id: newId('a'), fileId: meta.fileid, name: meta.name || a.name, size: meta.size ?? a.blob.size, type: a.type, addedAt: Date.now(),
+            id: attachmentId(a.graphId), fileId: meta.fileid, name: meta.name || a.name, size: meta.size ?? a.blob.size, type: a.type, addedAt: Date.now(),
           });
           if (ok) attOk++;
         }
       } catch (e) {
-        attFailed++;
         console.warn('Anhang aus To Do nicht übertragen', e);
+        if (['attachments_denied', 'auth', 'forbidden'].includes(e.code)) { attStop = e; break; }
+        attFailed++;
+        attLastError = e.code?.startsWith?.('http_') || e.name === 'NetworkError' ? e.message : cloudErrorText(e);
       }
     }
   }
@@ -1093,20 +1101,39 @@ async function msImport() {
   // Schritt 5: Bericht
   const s = plan.stats;
   const notes = [];
+  let warning = '';
+  if (attStop && attOk === 0) {
+    warning = `${attStop.message} Das ist laut Berichten im Microsoft-Forum derzeit ein Fehler bei Microsoft, der private Konten trifft. `
+      + 'Ein Versuch: Im Graph Explorer unter „Berechtigungen ändern“ zusätzlich „Tasks.ReadWrite“ zustimmen, ein neues Zugriffstoken kopieren '
+      + 'und die Übernahme noch einmal starten – dann werden nur die fehlenden Anhänge geholt. Diese App liest nur und ändert nichts in Microsoft To Do.';
+  } else if (attStop) {
+    warning = 'Der Zugangsschlüssel ist zwischendurch abgelaufen. Bitte ein neues Zugriffstoken kopieren und die Übernahme noch einmal starten – '
+      + 'die fehlenden Anhänge werden dann nachgeholt.';
+  }
+  if (cloud.isConnected()) {
+    notes.push(s.attachments
+      ? `${s.attachments === 1 ? '1 Aufgabe hat' : `${s.attachments} Aufgaben haben`} laut Microsoft To Do Anhänge`
+        + `${attOk ? `; ${attOk === 1 ? '1 Anhang wurde' : `${attOk} Anhänge wurden`} nach Dropbox übertragen` : attStop ? '' : '; alle sind schon da'}.`
+      : 'Laut Microsoft To Do hat keine der Aufgaben einen Anhang.');
+  }
   if (result.existing) notes.push(`${result.existing} Aufgaben gab es hier schon (frühere Übernahme); sie wurden nicht noch einmal angelegt.`);
   if (s.skippedDone) notes.push(`${s.skippedDone} erledigte Aufgaben wurden nicht übernommen (Haken war aus).`);
   if (s.reminders) notes.push(`${s.reminders} Aufgaben hatten eine Erinnerung. Erinnerungen gibt es in dieser App noch nicht.`);
   if (s.approxRepeats) notes.push(`${s.approxRepeats} Wiederholungen wie „jeden ersten Montag“ wurden zu „monatlich bzw. jährlich am gleichen Tag“. Bitte bei Bedarf anpassen.`);
   if (attSkipped) notes.push(`Anhänge von ${attSkipped} Aufgaben wurden nicht übernommen, weil die App nicht mit Dropbox verbunden ist.`);
-  if (attFailed) notes.push(`Bei ${attFailed} Aufgaben ließen sich Anhänge nicht übertragen.`);
+  if (attFailed) notes.push(`Bei ${attFailed} Aufgaben ließen sich Anhänge nicht übertragen (${attLastError}). Eine weitere Übernahme holt sie nach.`);
   notes.push('„Mein Tag“ lässt sich aus Microsoft To Do nicht auslesen.');
-  const summary = `${result.addedTasks} Aufgaben übernommen`
-    + `${result.addedLists ? `, ${result.addedLists} neue Listen` : ''}`
-    + ` (davon ${s.repeats} wiederkehrend, ${s.steps} Schritte${attOk ? `, ${attOk} Anhänge` : ''}).`;
+  const attText = attOk === 1 ? '1 Anhang' : `${attOk} Anhänge`;
+  const summary = result.addedTasks
+    ? `${result.addedTasks} Aufgaben übernommen`
+      + `${result.addedLists ? `, ${result.addedLists} neue Listen` : ''}`
+      + ` (davon ${s.repeats} wiederkehrend, ${s.steps} Schritte${attOk ? `, ${attText}` : ''}).`
+    : `Keine neuen Aufgaben.${attOk ? ` ${attText} nachgeholt.` : ''}`;
   if (!open) { toast(summary, null, null, 10000); return; }
   show(`
     <h2>Übernahme abgeschlossen</h2>
     <p class="imp-summary">${esc(summary)}</p>
+    ${warning ? `<p class="imp-warn">${esc(warning)}</p>` : ''}
     <ul class="imp-notes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
     <div class="dlg-actions"><button type="button" class="btn primary" data-dlg-close="">Fertig</button></div>`);
 }

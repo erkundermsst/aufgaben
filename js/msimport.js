@@ -13,13 +13,15 @@ import { addDays } from './dates.js';
 import { normalizeRepeat } from './repeat.js';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
+const GRAPH_BETA = 'https://graph.microsoft.com/beta';
 const DAYS = { sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6 };
 
 export class GraphError extends Error {
-  constructor(code, message) {
+  constructor(code, message, status = 0) {
     super(message);
     this.name = 'GraphError';
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -42,7 +44,16 @@ export class GraphClient {
     this.token = String(token || '').trim().replace(/^Bearer\s+/i, '').replace(/\s+/g, '');
   }
 
-  async get(pathOrUrl, attempt = 0) {
+  async get(pathOrUrl) {
+    return (await this.request(pathOrUrl)).json();
+  }
+
+  /** Rohe Datei (für „…/$value“). */
+  async getBlob(pathOrUrl) {
+    return (await this.request(pathOrUrl)).blob();
+  }
+
+  async request(pathOrUrl, attempt = 0) {
     const url = pathOrUrl.startsWith('https://') ? pathOrUrl : GRAPH + pathOrUrl;
     if (!url.startsWith('https://graph.microsoft.com/')) throw new GraphError('url', 'Unerwartete Adresse');
     let res;
@@ -54,22 +65,22 @@ export class GraphClient {
     } catch {
       throw new NetworkError('Microsoft ist nicht erreichbar (offline?)');
     }
-    if (res.ok) return res.json();
+    if (res.ok) return res;
     if (res.status === 429 && attempt < 3) {
       const header = res.headers.get('Retry-After');
       const wait = header !== null && Number.isFinite(Number(header)) ? Math.min(20, Number(header)) : 2;
       await new Promise((r) => setTimeout(r, wait * 1000));
-      return this.get(pathOrUrl, attempt + 1);
+      return this.request(pathOrUrl, attempt + 1);
     }
     let detail = '';
     try { detail = (await res.json())?.error?.code || ''; } catch { /* keine JSON-Antwort */ }
     if (res.status === 401) {
-      throw new GraphError('auth', 'Der Zugangsschlüssel wird von Microsoft nicht angenommen (abgelaufen oder unvollständig kopiert). Bitte im Graph Explorer neu kopieren.');
+      throw new GraphError('auth', 'Der Zugangsschlüssel wird von Microsoft nicht angenommen (abgelaufen oder unvollständig kopiert). Bitte im Graph Explorer neu kopieren.', 401);
     }
     if (res.status === 403) {
-      throw new GraphError('forbidden', 'Microsoft verweigert den Zugriff auf die Aufgaben. Bitte im Graph Explorer unter „Berechtigungen ändern“ (Modify permissions) „Tasks.Read“ erlauben und den Zugangsschlüssel danach neu kopieren.');
+      throw new GraphError('forbidden', 'Microsoft verweigert den Zugriff auf die Aufgaben. Bitte im Graph Explorer unter „Berechtigungen ändern“ (Modify permissions) „Tasks.Read“ erlauben und den Zugangsschlüssel danach neu kopieren.', 403);
     }
-    throw new GraphError(`http_${res.status}`, `Microsoft antwortet mit HTTP ${res.status}${detail ? ` (${detail})` : ''}.`);
+    throw new GraphError(`http_${res.status}`, `Microsoft antwortet mit HTTP ${res.status}${detail ? ` (${detail})` : ''}.`, res.status);
   }
 
   /** Alle Seiten einer Liste (folgt @odata.nextLink). */
@@ -110,16 +121,47 @@ export async function loadTasks(client, listId) {
   return tasks;
 }
 
-export async function loadAttachments(client, listId, taskId) {
-  const base = `/me/todo/lists/${enc(listId)}/tasks/${enc(taskId)}/attachments`;
-  const list = await client.getAll(base);
+/** Feste ID eines übernommenen Anhangs: So erkennt eine zweite Übernahme, was schon da ist. */
+export const attachmentId = (graphId) => `ma${hashId(String(graphId))}`;
+
+/**
+ * Anhänge einer Aufgabe laden.
+ * Bekanntes Problem (Microsoft-Forum, Okt. 2026): Bei privaten Konten lehnt Microsoft das Lesen der
+ * Anhänge mit 401 ab, obwohl Listen und Aufgaben gehen. Dann wird die beta-Schnittstelle versucht; die
+ * funktionierende merkt sich der Client. Klappt beides nicht: GraphError „attachments_denied“.
+ * @param skip(graphId) true, wenn der Anhang schon übernommen ist (wird dann nicht geladen)
+ * @returns [{ graphId, name, type, blob }]
+ */
+export async function loadAttachments(client, listId, taskId, skip = () => false) {
+  const path = `/me/todo/lists/${enc(listId)}/tasks/${enc(taskId)}/attachments`;
+  let list;
+  for (const root of client.attachmentRoot ? [client.attachmentRoot] : [GRAPH, GRAPH_BETA]) {
+    try {
+      list = await client.getAll(root + path);
+      client.attachmentRoot = root;
+      break;
+    } catch (e) {
+      if (!['auth', 'forbidden'].includes(e.code)) throw e;
+      if (root === GRAPH && !client.attachmentRoot) continue; // zweiter Versuch über beta
+      throw new GraphError('attachments_denied', `Microsoft verweigert das Lesen der Anhänge (HTTP ${e.status}).`, e.status);
+    }
+  }
+  const base = client.attachmentRoot + path;
   const out = [];
   for (const a of list) {
+    if (skip(a.id)) continue;
     const full = await client.get(`${base}/${enc(a.id)}`);
-    const bin = atob(full.contentBytes || '');
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    out.push({ name: full.name || a.name || 'Anhang', type: full.contentType || a.contentType || '', blob: new Blob([bytes], { type: full.contentType || '' }) });
+    const type = full.contentType || a.contentType || '';
+    let blob;
+    if (full.contentBytes) {
+      const bin = atob(full.contentBytes);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      blob = new Blob([bytes], { type });
+    } else {
+      blob = await client.getBlob(`${base}/${enc(a.id)}/$value`); // Inhalt fehlt in der Antwort: roh holen
+    }
+    out.push({ graphId: a.id, name: full.name || a.name || 'Anhang', type, blob });
   }
   return out;
 }
@@ -268,6 +310,7 @@ export function planImport(existingLists, data, { includeDone = false, selected 
       if (c.task.repeat) stats.repeats++;
       if (c.approxRepeat) stats.approxRepeats++;
       if (c.hasReminder) stats.reminders++;
+      if (c.hasAttachments) stats.attachments++;
       if (c.hasAttachments) attachmentJobs.push({ taskId: c.task.id, graphListId: list.id, graphTaskId: gt.id });
     }
   }
