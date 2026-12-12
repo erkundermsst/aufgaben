@@ -23,7 +23,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.6.1 · Anhänge nachholen';
+const APP_VERSION = '1.6.2 · Löschen mit Sicherheitsabfrage';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -659,13 +659,23 @@ async function repeatCustom(id) {
   if ((await closed) === 'ok') store.setRepeat(id, JSON.parse(form.dataset.value), today);
 }
 
-function deleteTaskWithUndo(id) {
+/** Löschen mit Sicherheitsabfrage (auf Wunsch statt „Rückgängig“, wie bei Microsoft To Do). */
+async function deleteTaskConfirmed(id) {
+  const task = store.task(id);
+  if (!task) return;
+  const n = task.attachments?.length || 0;
+  const ok = await confirmDialog({
+    title: `„${trunc(task.title, 60)}“ wird endgültig gelöscht.`,
+    text: n ? `${n === 1 ? 'Der Anhang wird' : `Die ${n} Anhänge werden`} in ${cloud.label} ebenfalls gelöscht.` : '',
+    ok: 'Aufgabe löschen',
+    danger: true,
+  });
+  if (!ok) return;
   const t = store.deleteTask(id);
   if (!t) return;
   // Sofort ersetzen statt history.back(): das läuft zeitversetzt und könnte sich mit dem nächsten Tippen überschneiden
   if (route.task === id) location.replace(viewHref(route.view));
-  toast(`„${trunc(t.title, 40)}“ gelöscht`, 'Rückgängig', () => store.restoreTask(t));
-  // Nach Ablauf der Frist die Anhänge in der Cloud löschen (der Abgleich stößt das Aufräumen an)
+  // Nach der kurzen Frist die Anhänge in der Cloud löschen (der Abgleich stößt das Aufräumen an)
   if (t.attachments?.length) setTimeout(() => sync.sync('cleanup'), FILE_DELETE_GRACE_MS + 1000);
 }
 
@@ -1333,15 +1343,14 @@ async function selDelete() {
   if (!ids.length) return;
   const ok = await confirmDialog({
     title: `${countText(ids.length)} löschen?`,
-    text: 'Die ausgewählten Aufgaben werden auf allen Geräten gelöscht. Direkt danach können Sie das noch rückgängig machen.',
-    ok: 'Löschen',
+    text: `${ids.length === 1 ? 'Die ausgewählte Aufgabe wird' : `Die ${ids.length} ausgewählten Aufgaben werden`} endgültig gelöscht, auf allen Geräten.`,
+    ok: ids.length === 1 ? 'Aufgabe löschen' : `${ids.length} Aufgaben löschen`,
     danger: true,
   });
   if (!ok) return;
   const removed = store.batch(() => ids.map((id) => store.deleteTask(id)).filter(Boolean));
   exitSelect();
-  toast(`${countText(removed.length)} gelöscht`, 'Rückgängig', () => store.batch(() => removed.forEach((t) => store.restoreTask(t))), 8000);
-  // Anhänge erst nach der Frist für „Rückgängig“ in der Cloud löschen
+  // Anhänge nach der kurzen Frist in der Cloud löschen
   if (removed.some((t) => t.attachments?.length)) setTimeout(() => sync.sync('cleanup'), FILE_DELETE_GRACE_MS + 1000);
 }
 
@@ -1441,7 +1450,7 @@ async function confirmDialog({ title, text, ok = 'OK', danger = false }) {
   const r = await showDialog(`
     <div class="dlg">
       <h2>${esc(title)}</h2>
-      <p>${esc(text)}</p>
+      ${text ? `<p>${esc(text)}</p>` : ''}
       <div class="dlg-actions">
         <button type="button" class="btn" data-dlg-close="">Abbrechen</button>
         <button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-dlg-close="ok">${esc(ok)}</button>
@@ -1686,7 +1695,7 @@ document.addEventListener('click', (e) => {
       el.setAttribute('aria-pressed', String(on));
       break;
     }
-    case 'delete-task': deleteTaskWithUndo(id); break;
+    case 'delete-task': deleteTaskConfirmed(id); break;
     case 'add-att': pickFiles(id); break;
     case 'open-att': {
       if (IOS) { e.preventDefault(); openViewer(id, el.dataset.att); break; }
