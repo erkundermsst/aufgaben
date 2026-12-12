@@ -3,6 +3,7 @@
 
 import { emptyDoc, normalizeDoc, mergeDocs, pruneTombstones } from './merge.js';
 import { dueState } from './dates.js';
+import { nextDue, normalizeRepeat, rebaseRepeat } from './repeat.js';
 
 export const INBOX_ID = 'inbox';
 /** So lange kann „Rückgängig“ eine gelöschte Aufgabe samt Anhängen zurückholen. */
@@ -217,6 +218,85 @@ export class Store extends EventTarget {
     this.cancelFileDeletes(fileIdsOf(task));
     this.doc.tasks[task.id] = { ...rest, updatedAt: stamp(current ?? task) };
     this.commit();
+  }
+
+  // ---------- Erledigen und Wiederholungen ----------
+
+  /**
+   * Hakt eine Aufgabe ab. Wiederholt sie sich, entsteht die nächste mit neuem Fälligkeitsdatum.
+   * Deren ID ergibt sich aus Serie und Datum: Haken zwei Geräte dieselbe Aufgabe ab, entsteht
+   * trotzdem nur eine neue.
+   * @returns die neue Aufgabe oder null
+   */
+  completeTask(id, today) {
+    const t = this.task(id);
+    if (!t || t.done) return null;
+    const now = Date.now();
+    let next = null;
+    const repeat = normalizeRepeat(t.repeat);
+    const due = repeat && t.due ? nextDue(t.due, repeat, today) : null;
+    if (due) {
+      const series = t.series || t.id;
+      const nextId = `${series}~${due}`;
+      const existing = this.doc.tasks[nextId];
+      if (existing && !existing.deleted) {
+        next = existing;
+      } else {
+        const ts = stamp(existing);
+        next = {
+          id: nextId,
+          series,
+          listId: t.listId,
+          title: t.title,
+          note: t.note || '',
+          due,
+          done: false,
+          doneAt: null,
+          important: !!t.important,
+          myDay: null,
+          repeat,
+          steps: (t.steps || []).map((s) => ({ ...s, done: false })),
+          attachments: (t.attachments || []).map((a) => ({ ...a })), // dieselben Dateien
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        this.doc.tasks[nextId] = next;
+      }
+    }
+    this.doc.tasks[id] = { ...t, done: true, doneAt: now, spawned: next ? next.id : null, updatedAt: stamp(t) };
+    this.commit();
+    return next;
+  }
+
+  /** Hebt „erledigt“ auf. Die daraus entstandene nächste Aufgabe verschwindet, solange sie unverändert ist. */
+  uncompleteTask(id) {
+    const t = this.task(id);
+    if (!t || !t.done) return;
+    const s = t.spawned ? this.task(t.spawned) : null;
+    if (s && !s.done && s.updatedAt === s.createdAt) {
+      this.doc.tasks[s.id] = { id: s.id, deleted: true, updatedAt: stamp(s) };
+    }
+    this.doc.tasks[id] = { ...t, done: false, doneAt: null, spawned: null, updatedAt: stamp(t) };
+    this.commit();
+  }
+
+  /** Wiederholung setzen (null = entfernen). Ohne Fälligkeitsdatum wird today eingetragen. */
+  setRepeat(id, repeat, today) {
+    const t = this.task(id);
+    if (!t) return;
+    const r = normalizeRepeat(repeat);
+    const patch = { repeat: r };
+    if (r && !t.due) patch.due = today;
+    this.updateTask(id, patch);
+  }
+
+  /** Fälligkeitsdatum ändern; eine Wiederholung zieht mit bzw. entfällt ohne Datum. */
+  setDue(id, due) {
+    const t = this.task(id);
+    if (!t) return;
+    const patch = { due: due || null };
+    if (t.repeat) patch.repeat = due ? rebaseRepeat(t.repeat, due) : null;
+    this.updateTask(id, patch);
   }
 
   // ---------- Schritte (Unteraufgaben) ----------

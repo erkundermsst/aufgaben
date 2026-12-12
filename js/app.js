@@ -13,11 +13,14 @@ import {
 } from './attachments.js';
 import { parseQuery, matchTask } from './search.js';
 import {
+  presetRepeat, repeatLabel, normalizeRepeat, UNIT_NAMES, WEEKDAYS,
+} from './repeat.js';
+import {
   badgeCount, badgeState, isAppleDevice, applyBadge, requestBadgePermission,
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.3.1 · Anhänge am iPhone';
+const APP_VERSION = '1.4 · Wiederholungen';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -330,7 +333,8 @@ function taskRow(t, showList, hint = null) {
     meta.push(`<span class="meta-steps${nDone === steps.length ? ' all' : ''}" title="Schritte">${nDone} von ${steps.length}</span>`);
   }
   if (t.due) {
-    meta.push(`<span class="meta-due ${ds || ''}">${icon('calendar')}${ds === 'overdue' ? 'Überfällig · ' : ''}${esc(formatDue(t.due, today))}</span>`);
+    const rep = t.repeat ? `<span class="meta-repeat" title="${esc(repeatLabel(t.repeat))}">${icon('repeat')}</span>` : '';
+    meta.push(`<span class="meta-due ${ds || ''}">${icon('calendar')}${ds === 'overdue' ? 'Überfällig · ' : ''}${esc(formatDue(t.due, today))}${rep}</span>`);
   }
   const nAtt = t.attachments?.length || 0;
   const extras = (nAtt ? `<span class="meta-att" title="${nAtt === 1 ? '1 Anhang' : `${nAtt} Anhänge`}">${icon('paperclip')}${nAtt}</span>` : '')
@@ -420,6 +424,10 @@ function renderDetail(force = false) {
           <button class="chip" data-action="set-due" data-due="tomorrow">Morgen</button>
           <button class="chip" data-action="set-due" data-due="nextweek">Nächste Woche</button>
           ${t.due ? '<button class="chip chip-clear" data-action="set-due" data-due="">Entfernen</button>' : ''}
+        </div>
+        <div class="repeat-row${t.repeat ? ' on' : ''}">
+          <button class="row-btn" data-action="repeat-menu">${icon('repeat')}<span>${t.repeat ? esc(repeatLabel(t.repeat)) : 'Wiederholen'}</span></button>
+          ${t.repeat ? `<button class="icon-btn repeat-clear" data-action="repeat-clear" aria-label="Wiederholung entfernen" title="Wiederholung entfernen">${icon('close')}</button>` : ''}
         </div>
       </div>
 
@@ -556,11 +564,80 @@ function autosize(el) {
 function toggleDone(id, button) {
   const t = store.task(id);
   if (!t) return;
-  if (t.done) { store.updateTask(id, { done: false, doneAt: null }); return; }
+  if (t.done) { store.uncompleteTask(id); return; }
   const row = button.closest('.task, .title-card');
   if (row?.classList.contains('completing')) return;
   row?.classList.add('completing');
-  setTimeout(() => store.updateTask(id, { done: true, doneAt: Date.now() }), 180);
+  setTimeout(() => {
+    const next = store.completeTask(id, today);
+    // Wiederkehrende Aufgabe: Bescheid geben, wann die nächste fällig ist (mit „Rückgängig“)
+    if (next) toast(`Nächste Wiederholung: ${formatDue(next.due, today)}`, 'Rückgängig', () => store.uncompleteTask(id), 8000);
+  }, 180);
+}
+
+// ---------- Wiederholungen ----------
+
+async function repeatMenu(id) {
+  const t = store.task(id);
+  if (!t) return;
+  const items = [
+    { value: 'daily', label: 'Täglich', icon: 'repeat' },
+    { value: 'weekdays', label: 'Wochentags (Mo–Fr)', icon: 'repeat' },
+    { value: 'weekly', label: 'Wöchentlich', icon: 'repeat' },
+    { value: 'monthly', label: 'Monatlich', icon: 'repeat' },
+    { value: 'yearly', label: 'Jährlich', icon: 'repeat' },
+    { value: 'custom', label: 'Benutzerdefiniert …', icon: 'edit' },
+  ];
+  if (t.repeat) items.push({ value: 'none', label: 'Nicht mehr wiederholen', icon: 'close', danger: true });
+  const choice = await sheetDialog('Wiederholen', items);
+  if (!choice) return;
+  if (choice === 'none') { store.setRepeat(id, null); return; }
+  if (choice === 'custom') { repeatCustom(id); return; }
+  store.setRepeat(id, presetRepeat(choice, t.due || today), today);
+}
+
+/** Eigener Rhythmus: „Alle N Tage/Wochen/Monate/Jahre“, bei Wochen mit Wochentagen. */
+async function repeatCustom(id) {
+  const t = store.task(id);
+  if (!t) return;
+  const due = t.due || today;
+  const cur = normalizeRepeat(t.repeat) || presetRepeat('weekly', due);
+  const days = cur.unit === 'week' && cur.weekdays ? cur.weekdays : [new Date(`${due}T12:00`).getDay()];
+  const unitOpt = (u) => `<option value="${u}"${cur.unit === u ? ' selected' : ''}>${UNIT_NAMES[u]}</option>`;
+  const closed = showDialog(`
+    <form class="dlg repeat-dlg">
+      <h2>Wiederholen</h2>
+      <div class="repeat-line">
+        <span>Alle</span>
+        <input type="number" name="n" min="1" max="99" value="${cur.interval}" inputmode="numeric" aria-label="Anzahl">
+        <select name="unit" aria-label="Einheit">${['day', 'week', 'month', 'year'].map(unitOpt).join('')}</select>
+      </div>
+      <div class="wd-row"${cur.unit === 'week' ? '' : ' hidden'} role="group" aria-label="Wochentage">
+        ${WEEKDAYS.map(([d, name]) => `<button type="button" class="wd${days.includes(d) ? ' on' : ''}" data-action="wd-toggle" data-wd="${d}" aria-pressed="${days.includes(d)}">${name}</button>`).join('')}
+      </div>
+      <div class="dlg-actions">
+        <button type="button" class="btn" data-dlg-close="">Abbrechen</button>
+        <button type="submit" class="btn primary">Speichern</button>
+      </div>
+    </form>`);
+  const form = els.dialog.querySelector('form');
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const unit = form.elements.unit.value;
+    const r = { unit, interval: Number(form.elements.n.value) || 1 };
+    if (unit === 'week') {
+      const picked = [...form.querySelectorAll('.wd.on')].map((b) => Number(b.dataset.wd));
+      r.weekdays = picked.length ? picked : [new Date(`${due}T12:00`).getDay()];
+    }
+    if (unit === 'month' || unit === 'year') {
+      const d = new Date(`${due}T12:00`);
+      r.day = d.getDate();
+      if (unit === 'year') r.month = d.getMonth() + 1;
+    }
+    form.dataset.value = JSON.stringify(r);
+    els.dialog.close('ok');
+  });
+  if ((await closed) === 'ok') store.setRepeat(id, JSON.parse(form.dataset.value), today);
 }
 
 function deleteTaskWithUndo(id) {
@@ -961,7 +1038,7 @@ function commitField(el) {
   } else if (field === 'note') {
     store.updateTask(id, { note: el.value });
   } else if (field === 'due') {
-    store.updateTask(id, { due: el.value || null });
+    store.setDue(id, el.value || null);
   } else if (field === 'listId' && store.list(el.value)) {
     store.updateTask(id, { listId: el.value });
   }
@@ -1246,7 +1323,15 @@ document.addEventListener('click', (e) => {
     case 'set-due': {
       const d = el.dataset.due;
       const due = d === 'today' ? today : d === 'tomorrow' ? addDays(today, 1) : d === 'nextweek' ? nextMonday(today) : null;
-      store.updateTask(id, { due });
+      store.setDue(id, due);
+      break;
+    }
+    case 'repeat-menu': repeatMenu(id); break;
+    case 'repeat-clear': store.setRepeat(id, null); break;
+    case 'wd-toggle': {
+      const on = !el.classList.contains('on');
+      el.classList.toggle('on', on);
+      el.setAttribute('aria-pressed', String(on));
       break;
     }
     case 'delete-task': deleteTaskWithUndo(id); break;
@@ -1309,6 +1394,7 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.matches('#detail [data-field]')) commitField(t);
   if (t.matches('#detail .step-input')) commitStep(t);
+  if (t.matches('.repeat-dlg select[name="unit"]')) t.form.querySelector('.wd-row').hidden = t.value !== 'week';
 });
 
 document.addEventListener('keydown', (e) => {

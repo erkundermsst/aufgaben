@@ -446,6 +446,28 @@ body.has-detail .detail { display: flex; border-left: 1px solid var(--border); }
   opacity: 0; cursor: pointer; border: 0; font-size: 1rem;
 }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 14px 50px; }
+
+/* Wiederholen (unter dem Fälligkeitsdatum) */
+.repeat-row { display: flex; align-items: center; border-top: 1px solid var(--border); }
+.repeat-row .row-btn { flex: 1; }
+.repeat-row.on .row-btn { color: var(--accent); }
+.repeat-clear { margin-right: 6px; }
+.meta-repeat { display: inline-flex; margin-left: 4px; }
+.repeat-dlg .repeat-line { display: flex; align-items: center; gap: 10px; }
+.repeat-dlg input[type="number"] {
+  width: 4.5rem; min-height: 48px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 1rem;
+}
+.repeat-dlg select {
+  flex: 1; min-height: 48px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 1rem;
+}
+.wd-row { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.wd {
+  min-height: 44px; border-radius: 8px; background: var(--surface-2);
+  font-size: 0.9375rem; font-weight: 700; color: var(--muted);
+}
+.wd.on { background: var(--accent); color: var(--on-accent); }
 .chip { min-height: 36px; padding: 0 14px; border-radius: 18px; background: var(--surface-2); font-size: 0.875rem; font-weight: 600; }
 .chip:hover { background: var(--active); }
 .chip-clear { color: var(--danger); }
