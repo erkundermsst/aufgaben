@@ -220,6 +220,31 @@ export class Store extends EventTarget {
     this.commit();
   }
 
+  // ---------- Übernahme (Microsoft To Do) ----------
+
+  /**
+   * Fügt übernommene Listen und Aufgaben ein. Was es schon gibt (auch gelöscht), bleibt unangetastet:
+   * Eine zweite Übernahme legt nichts doppelt an und holt keine absichtlich gelöschten Aufgaben zurück.
+   * @returns { addedLists, addedTasks, existing, addedIds: Set }
+   */
+  importRecords(lists, tasks) {
+    let addedLists = 0;
+    let existing = 0;
+    const addedIds = new Set();
+    for (const l of lists) {
+      if (this.doc.lists[l.id]) continue;
+      this.doc.lists[l.id] = { ...l };
+      addedLists++;
+    }
+    for (const t of tasks) {
+      if (this.doc.tasks[t.id]) { existing++; continue; }
+      this.doc.tasks[t.id] = { ...t };
+      addedIds.add(t.id);
+    }
+    if (addedLists || addedIds.size) this.commit();
+    return { addedLists, addedTasks: addedIds.size, existing, addedIds };
+  }
+
   // ---------- Erledigen und Wiederholungen ----------
 
   /**

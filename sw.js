@@ -21,6 +21,7 @@ const SHELL = [
   './js/attachments.js',
   './js/search.js',
   './js/repeat.js',
+  './js/msimport.js',
   './js/badge.js',
   './icons/icon-192.png',
   './icons/apple-touch-icon.png',

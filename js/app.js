@@ -16,11 +16,14 @@ import {
   presetRepeat, repeatLabel, normalizeRepeat, UNIT_NAMES, WEEKDAYS,
 } from './repeat.js';
 import {
+  GraphClient, loadLists, loadTasks, loadAttachments, planImport, importableLists, isDefaultList,
+} from './msimport.js';
+import {
   badgeCount, badgeState, isAppleDevice, applyBadge, requestBadgePermission,
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.4 · Wiederholungen';
+const APP_VERSION = '1.5 · Übernahme aus Microsoft To Do';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -945,6 +948,153 @@ function shareViewerFile() {
   navigator.share({ files: [viewerFile], title: viewerFile.name }).catch(() => { /* abgebrochen */ });
 }
 
+// ---------- Übernahme aus Microsoft To Do ----------
+// Assistent in einem Dialog: 1. Zugangsschlüssel einfügen, 2. Listen laden und auswählen,
+// 3. übernehmen (danach Anhänge nach Dropbox), 4. Bericht.
+
+const GRAPH_EXPLORER = 'https://developer.microsoft.com/graph/graph-explorer';
+
+async function msImport() {
+  const closed = showDialog('<div class="dlg import-dlg"></div>');
+  const box = els.dialog.querySelector('.import-dlg');
+  let open = true;
+  closed.then(() => { open = false; });
+  const show = (html) => { if (open) box.innerHTML = html; };
+  const cancelBtn = (label = 'Abbrechen') => `<button type="button" class="btn" data-dlg-close="">${label}</button>`;
+
+  // Schritt 1: Zugangsschlüssel
+  const askToken = (error = '') => new Promise((resolve) => {
+    show(`
+      <form class="imp-form">
+        <h2>Übernahme aus Microsoft To Do</h2>
+        <ol class="imp-steps">
+          <li>Öffnen Sie <a href="${GRAPH_EXPLORER}" target="_blank" rel="noopener noreferrer"><b>Graph Explorer</b></a>, eine Seite von Microsoft. Am besten am PC.</li>
+          <li>Oben rechts auf <b>Anmelden</b> (Sign in) und mit dem Microsoft-Konto anmelden, mit dem Sie To Do benutzen.</li>
+          <li>Auf <b>Berechtigungen ändern</b> (Modify permissions), dort <b>Tasks.Read</b> suchen und <b>Zustimmen</b> (Consent).</li>
+          <li>Den Reiter <b>Zugriffstoken</b> (Access token) öffnen und den langen Text kopieren.</li>
+          <li>Hier einfügen:</li>
+        </ol>
+        <textarea name="token" rows="4" placeholder="Zugriffstoken hier einfügen" autocomplete="off" spellcheck="false" aria-label="Zugriffstoken"></textarea>
+        <p class="imp-error"${error ? '' : ' hidden'}>${esc(error)}</p>
+        <p class="small">Der Schlüssel gilt etwa eine Stunde, geht nur an Microsoft und wird nicht gespeichert. Behandeln Sie ihn wie ein Passwort.</p>
+        <div class="dlg-actions">${cancelBtn()}<button type="submit" class="btn primary">Weiter</button></div>
+      </form>`);
+    const form = box.querySelector('form');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const token = form.elements.token.value.trim();
+      if (token.replace(/^Bearer\s+/i, '').length < 40) {
+        const err = form.querySelector('.imp-error');
+        err.textContent = 'Das sieht nicht nach einem vollständigen Zugriffstoken aus. Bitte den ganzen Text aus dem Reiter „Zugriffstoken“ kopieren.';
+        err.hidden = false;
+        return;
+      }
+      resolve(token);
+    });
+    closed.then(() => resolve(null));
+  });
+
+  const progress = (title, text) => show(`<h2>${esc(title)}</h2><p class="imp-progress">${esc(text)}</p><div class="dlg-actions">${cancelBtn()}</div>`);
+
+  // Schritt 2: Listen und Aufgaben laden
+  let client;
+  let data;
+  let error = '';
+  for (;;) {
+    const token = await askToken(error);
+    if (!token || !open) return;
+    client = new GraphClient(token);
+    try {
+      progress('Übernahme aus Microsoft To Do', 'Verbinde mit Microsoft …');
+      const lists = importableLists(await loadLists(client));
+      data = [];
+      for (const [i, list] of lists.entries()) {
+        if (!open) return;
+        progress('Übernahme aus Microsoft To Do', `Lese Liste ${i + 1} von ${lists.length}: „${list.displayName}“ …`);
+        data.push({ list, tasks: await loadTasks(client, list.id) });
+      }
+      break;
+    } catch (e) {
+      error = e.message || String(e);
+    }
+  }
+  if (!open) return;
+
+  // Schritt 3: Auswahl
+  const choice = await new Promise((resolve) => {
+    const rows = data.map(({ list, tasks }) => {
+      const openCount = tasks.filter((t) => t.status !== 'completed').length;
+      const doneCount = tasks.length - openCount;
+      const name = isDefaultList(list) ? `${list.displayName} → „Aufgaben“` : list.displayName;
+      return `<label class="imp-list"><input type="checkbox" name="list" value="${esc(list.id)}" checked>
+        <span class="imp-name">${esc(name)}</span><span class="imp-count">${openCount} offen${doneCount ? `, ${doneCount} erledigt` : ''}</span></label>`;
+    }).join('');
+    show(`
+      <form class="imp-form">
+        <h2>Was soll übernommen werden?</h2>
+        <div class="imp-lists">${rows || '<p class="small">In Microsoft To Do wurden keine Listen gefunden.</p>'}</div>
+        <label class="imp-list imp-done"><input type="checkbox" name="done"><span class="imp-name">Erledigte Aufgaben auch übernehmen</span></label>
+        <p class="small">Gibt es hier schon eine Liste mit demselben Namen, kommen die Aufgaben dort hinein.</p>
+        <div class="dlg-actions">${cancelBtn()}<button type="submit" class="btn primary"${rows ? '' : ' disabled'}>Übernehmen</button></div>
+      </form>`);
+    const form = box.querySelector('form');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      resolve({
+        selected: new Set([...form.querySelectorAll('input[name="list"]:checked')].map((c) => c.value)),
+        includeDone: form.elements.done.checked,
+      });
+    });
+    closed.then(() => resolve(null));
+  });
+  if (!choice || !open) return;
+
+  // Schritt 4: übernehmen
+  const plan = planImport(store.lists(), data, { ...choice, inboxId: INBOX_ID });
+  const result = store.importRecords(plan.lists, plan.tasks);
+  const jobs = plan.attachmentJobs.filter((j) => result.addedIds.has(j.taskId));
+  let attOk = 0;
+  let attFailed = 0;
+  const attSkipped = cloud.isConnected() ? 0 : jobs.length;
+  if (cloud.isConnected()) {
+    for (const [i, job] of jobs.entries()) {
+      progress('Übernahme aus Microsoft To Do', `Übertrage Anhänge nach Dropbox: Aufgabe ${i + 1} von ${jobs.length} …`);
+      try {
+        for (const a of await loadAttachments(client, job.graphListId, job.graphTaskId)) {
+          const { meta } = await cloud.uploadAttachment(a.blob, safeFileName(a.name));
+          const ok = store.addAttachment(job.taskId, {
+            id: newId('a'), fileId: meta.fileid, name: meta.name || a.name, size: meta.size ?? a.blob.size, type: a.type, addedAt: Date.now(),
+          });
+          if (ok) attOk++;
+        }
+      } catch (e) {
+        attFailed++;
+        console.warn('Anhang aus To Do nicht übertragen', e);
+      }
+    }
+  }
+
+  // Schritt 5: Bericht
+  const s = plan.stats;
+  const notes = [];
+  if (result.existing) notes.push(`${result.existing} Aufgaben gab es hier schon (frühere Übernahme); sie wurden nicht noch einmal angelegt.`);
+  if (s.skippedDone) notes.push(`${s.skippedDone} erledigte Aufgaben wurden nicht übernommen (Haken war aus).`);
+  if (s.reminders) notes.push(`${s.reminders} Aufgaben hatten eine Erinnerung. Erinnerungen gibt es in dieser App noch nicht.`);
+  if (s.approxRepeats) notes.push(`${s.approxRepeats} Wiederholungen wie „jeden ersten Montag“ wurden zu „monatlich bzw. jährlich am gleichen Tag“. Bitte bei Bedarf anpassen.`);
+  if (attSkipped) notes.push(`Anhänge von ${attSkipped} Aufgaben wurden nicht übernommen, weil die App nicht mit Dropbox verbunden ist.`);
+  if (attFailed) notes.push(`Bei ${attFailed} Aufgaben ließen sich Anhänge nicht übertragen.`);
+  notes.push('„Mein Tag“ lässt sich aus Microsoft To Do nicht auslesen.');
+  const summary = `${result.addedTasks} Aufgaben übernommen`
+    + `${result.addedLists ? `, ${result.addedLists} neue Listen` : ''}`
+    + ` (davon ${s.repeats} wiederkehrend, ${s.steps} Schritte${attOk ? `, ${attOk} Anhänge` : ''}).`;
+  if (!open) { toast(summary, null, null, 10000); return; }
+  show(`
+    <h2>Übernahme abgeschlossen</h2>
+    <p class="imp-summary">${esc(summary)}</p>
+    <ul class="imp-notes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
+    <div class="dlg-actions"><button type="button" class="btn primary" data-dlg-close="">Fertig</button></div>`);
+}
+
 async function deleteAttachment(taskId, attId) {
   const att = findAttachment(taskId, attId);
   if (!att) return;
@@ -1157,6 +1307,12 @@ function settingsHtml() {
     </section>
 
     <section class="set-sec">
+      <h3>${icon('download')}Übernahme aus Microsoft To Do</h3>
+      <p class="small">Holt Ihre Listen und Aufgaben einmalig aus Microsoft To Do, mit Notizen, Schritten, Wiederholungen und Anhängen. Eine zweite Übernahme legt nichts doppelt an.</p>
+      <div class="btn-row"><button type="button" class="btn" data-action="ms-import">Aufgaben übernehmen …</button></div>
+    </section>
+
+    <section class="set-sec">
       <h3>${icon('textSize')}Schriftgröße</h3>
       <div class="seg" role="radiogroup" aria-label="Schriftgröße">
         ${Object.entries(FONT_SIZES).map(([k, label]) => `<button type="button" class="seg-btn seg-${k}${fontSize() === k ? ' on' : ''}" role="radio" aria-checked="${fontSize() === k}" data-action="font-size" data-size="${k}">${label}</button>`).join('')}
@@ -1346,6 +1502,7 @@ document.addEventListener('click', (e) => {
     }
     case 'delete-att': deleteAttachment(id, el.dataset.att); break;
     case 'viewer-share': shareViewerFile(); break;
+    case 'ms-import': msImport(); break;
     case 'toggle-step': toggleStep(id, el.closest('[data-step]')?.dataset.step); break;
     case 'delete-step': deleteStep(id, el.closest('[data-step]')?.dataset.step); break;
     case 'open-search': openSearch(); break;
