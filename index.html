@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://*.pcloud.com; manifest-src 'self'; worker-src 'self'; base-uri 'self'; form-action 'self'">
+<title>Aufgaben</title>
+<meta name="description" content="Persönliche Aufgaben-App mit pCloud-Synchronisierung">
+<!-- Ohne Referrer: pCloud-Links zu Anhängen funktionieren nur ohne fremde Herkunftsangabe -->
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#252423" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Aufgaben">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body class="route-home">
+<div id="app" class="app">
+  <aside id="sidebar" class="pane sidebar" aria-label="Listen und Übersicht"></aside>
+  <main id="main" class="pane main"></main>
+  <section id="detail" class="pane detail" aria-label="Aufgabendetails"></section>
+</div>
+<dialog id="dialog"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<noscript><p style="padding:2em">Diese App braucht JavaScript.</p></noscript>
+</body>
+</html>

@@ -1,0 +1,305 @@
+// Lokaler Datenbestand: liegt im Browser (localStorage), funktioniert offline.
+// Jede Änderung bekommt einen Zeitstempel und markiert den Bestand als "noch nicht hochgeladen".
+
+import { emptyDoc, normalizeDoc, mergeDocs, pruneTombstones } from './merge.js';
+import { dueState } from './dates.js';
+
+export const INBOX_ID = 'inbox';
+/** So lange kann „Rückgängig“ eine gelöschte Aufgabe samt Anhängen zurückholen. */
+export const FILE_DELETE_GRACE_MS = 20_000;
+const KEY_DOC = 'aufgaben.doc.v1';
+const KEY_META = 'aufgaben.meta.v1';
+const MAX_DELETE_TRIES = 5;
+
+const fileIdsOf = (task) => (task?.attachments || []).map((a) => a.fileId).filter((f) => f != null);
+
+export function newId(prefix = '') {
+  const bytes = new Uint8Array(9);
+  crypto.getRandomValues(bytes);
+  return prefix + Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('');
+}
+
+/** Neuer Zeitstempel, garantiert jünger als die bisherige Fassung (auch bei verstellter Uhr). */
+function stamp(prev) {
+  return Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1);
+}
+
+export class Store extends EventTarget {
+  constructor(storage = globalThis.localStorage) {
+    super();
+    this.storage = storage;
+    this.version = 0; // zählt lokale Änderungen (nur im Speicher)
+    this.saveError = null;
+    this.load();
+    if (typeof window !== 'undefined' && storage === globalThis.localStorage) {
+      // Änderungen aus einem anderen Tab desselben Browsers übernehmen
+      window.addEventListener('storage', (e) => {
+        if (e.key !== KEY_DOC && e.key !== KEY_META) return;
+        this.load();
+        this.version++;
+        this.emit(false);
+      });
+    }
+  }
+
+  // ---------- Laden / Speichern ----------
+
+  load() {
+    this.doc = pruneTombstones(normalizeDoc(this.readJson(KEY_DOC) ?? emptyDoc()));
+    this.meta = { dirty: false, remoteVersion: null, lastSync: 0, ...(this.readJson(KEY_META) ?? {}) };
+    if (!Array.isArray(this.meta.pendingDeletes)) this.meta.pendingDeletes = [];
+    this.ensureInbox();
+  }
+
+  readJson(key) {
+    try {
+      const s = this.storage.getItem(key);
+      return s ? JSON.parse(s) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  persist() {
+    try {
+      this.storage.setItem(KEY_DOC, JSON.stringify(this.doc));
+      this.storage.setItem(KEY_META, JSON.stringify(this.meta));
+      this.saveError = null;
+    } catch (e) {
+      this.saveError = e;
+      console.error('Speichern im Browser fehlgeschlagen', e);
+    }
+  }
+
+  emit(local) {
+    this.dispatchEvent(new CustomEvent('change', { detail: { local } }));
+  }
+
+  commit() {
+    this.version++;
+    this.meta.dirty = true;
+    this.persist();
+    this.emit(true);
+  }
+
+  /** Die Standardliste "Aufgaben" hat auf allen Geräten dieselbe ID, damit sie nicht doppelt entsteht. */
+  ensureInbox() {
+    const l = this.doc.lists[INBOX_ID];
+    if (!l || l.deleted) {
+      this.doc.lists[INBOX_ID] = { id: INBOX_ID, name: 'Aufgaben', order: 0, createdAt: 0, updatedAt: l ? stamp(l) : 0 };
+    }
+  }
+
+  // ---------- Abfragen ----------
+
+  list(id) {
+    const l = this.doc.lists[id];
+    return l && !l.deleted ? l : null;
+  }
+
+  lists() {
+    return Object.values(this.doc.lists)
+      .filter((l) => !l.deleted)
+      .sort((a, b) => {
+        if (a.id === INBOX_ID) return -1;
+        if (b.id === INBOX_ID) return 1;
+        return (a.order ?? 0) - (b.order ?? 0) || (a.createdAt ?? 0) - (b.createdAt ?? 0);
+      });
+  }
+
+  task(id) {
+    const t = this.doc.tasks[id];
+    return t && !t.deleted ? t : null;
+  }
+
+  tasks() {
+    return Object.values(this.doc.tasks).filter((t) => !t.deleted);
+  }
+
+  /** Liste einer Aufgabe; wurde die Liste auf einem anderen Gerät gelöscht, landet die Aufgabe in "Aufgaben". */
+  listIdOf(task) {
+    return this.list(task.listId) ? task.listId : INBOX_ID;
+  }
+
+  counts(today) {
+    const c = { lists: {}, myday: 0, important: 0, planned: 0, today: 0, overdue: 0 };
+    for (const l of this.lists()) c.lists[l.id] = { open: 0, today: 0, overdue: 0 };
+    for (const t of this.tasks()) {
+      if (t.done) continue;
+      const lc = c.lists[this.listIdOf(t)];
+      lc.open++;
+      const ds = dueState(t, today);
+      if (ds === 'overdue') { lc.overdue++; c.overdue++; }
+      if (ds === 'today') { lc.today++; c.today++; }
+      if (t.myDay === today) c.myday++;
+      if (t.important) c.important++;
+      if (t.due) c.planned++;
+    }
+    return c;
+  }
+
+  // ---------- Änderungen ----------
+
+  createList(name) {
+    const id = newId('l');
+    const order = Math.max(0, ...this.lists().map((l) => l.order ?? 0)) + 1;
+    const now = Date.now();
+    this.doc.lists[id] = { id, name, order, createdAt: now, updatedAt: now };
+    this.commit();
+    return id;
+  }
+
+  renameList(id, name) {
+    const l = this.list(id);
+    if (!l || !name || l.name === name) return;
+    this.doc.lists[id] = { ...l, name, updatedAt: stamp(l) };
+    this.commit();
+  }
+
+  deleteList(id) {
+    const l = this.list(id);
+    if (!l || id === INBOX_ID) return;
+    this.doc.lists[id] = { id, deleted: true, updatedAt: stamp(l) };
+    for (const t of this.tasks()) {
+      if (t.listId !== id) continue;
+      this.queueFileDeletes(fileIdsOf(t));
+      this.doc.tasks[t.id] = { id: t.id, deleted: true, updatedAt: stamp(t) };
+    }
+    this.commit();
+  }
+
+  createTask(fields) {
+    const now = Date.now();
+    const id = newId('t');
+    this.doc.tasks[id] = {
+      id,
+      listId: INBOX_ID,
+      title: '',
+      note: '',
+      due: null,
+      done: false,
+      doneAt: null,
+      important: false,
+      myDay: null,
+      steps: [],
+      attachments: [],
+      createdAt: now,
+      ...fields,
+      updatedAt: now,
+    };
+    this.commit();
+    return id;
+  }
+
+  updateTask(id, patch) {
+    const t = this.task(id);
+    if (!t) return;
+    const changed = Object.keys(patch).some((k) => JSON.stringify(t[k]) !== JSON.stringify(patch[k]));
+    if (!changed) return;
+    this.doc.tasks[id] = { ...t, ...patch, updatedAt: stamp(t) };
+    this.commit();
+  }
+
+  /** Löscht die Aufgabe und gibt die alte Fassung zurück (für „Rückgängig“). */
+  deleteTask(id) {
+    const t = this.task(id);
+    if (!t) return null;
+    // Dateien erst nach der Frist für „Rückgängig“ in pCloud löschen
+    this.queueFileDeletes(fileIdsOf(t), FILE_DELETE_GRACE_MS);
+    this.doc.tasks[id] = { id, deleted: true, updatedAt: stamp(t) };
+    this.commit();
+    return t;
+  }
+
+  restoreTask(task) {
+    const current = this.doc.tasks[task.id];
+    const { deleted, ...rest } = task;
+    this.cancelFileDeletes(fileIdsOf(task));
+    this.doc.tasks[task.id] = { ...rest, updatedAt: stamp(current ?? task) };
+    this.commit();
+  }
+
+  // ---------- Anhänge ----------
+
+  /** Hängt einen fertig hochgeladenen Anhang an. false, wenn es die Aufgabe nicht mehr gibt. */
+  addAttachment(taskId, att) {
+    const t = this.task(taskId);
+    if (!t) return false;
+    this.updateTask(taskId, { attachments: [...(t.attachments || []), att] });
+    return true;
+  }
+
+  /** Entfernt einen Anhang; seine Datei wird beim nächsten Abgleich in pCloud gelöscht. */
+  removeAttachment(taskId, attId) {
+    const t = this.task(taskId);
+    const att = t?.attachments?.find((a) => a.id === attId);
+    if (!att) return null;
+    this.queueFileDeletes(fileIdsOf({ attachments: [att] }));
+    this.updateTask(taskId, { attachments: t.attachments.filter((a) => a.id !== attId) });
+    return att;
+  }
+
+  /** Datei-IDs, die noch in einer (nicht gelöschten) Aufgabe stehen. */
+  referencedFileIds() {
+    const ids = new Set();
+    for (const t of this.tasks()) for (const f of fileIdsOf(t)) ids.add(String(f));
+    return ids;
+  }
+
+  // Warteschlange „in pCloud löschen“: liegt nur auf diesem Gerät (nicht in tasks.json)
+
+  pendingFileDeletes() {
+    return this.meta.pendingDeletes;
+  }
+
+  queueFileDeletes(fileIds, delayMs = 0) {
+    if (!fileIds.length) return;
+    const notBefore = Date.now() + delayMs;
+    for (const fileId of fileIds) {
+      const existing = this.meta.pendingDeletes.find((p) => String(p.fileId) === String(fileId));
+      if (existing) existing.notBefore = Math.min(existing.notBefore, notBefore);
+      else this.meta.pendingDeletes.push({ fileId, notBefore, tries: 0 });
+    }
+    this.persist();
+  }
+
+  cancelFileDeletes(fileIds) {
+    const ids = new Set(fileIds.map(String));
+    const before = this.meta.pendingDeletes.length;
+    this.meta.pendingDeletes = this.meta.pendingDeletes.filter((p) => !ids.has(String(p.fileId)));
+    if (this.meta.pendingDeletes.length !== before) this.persist();
+  }
+
+  dropFileDelete(fileId) {
+    this.cancelFileDeletes([fileId]);
+  }
+
+  /** Zählt einen Fehlversuch. false, wenn aufgegeben wird (nach mehreren Versuchen). */
+  fileDeleteFailed(fileId) {
+    const p = this.meta.pendingDeletes.find((x) => String(x.fileId) === String(fileId));
+    if (!p) return false;
+    p.tries = (p.tries || 0) + 1;
+    if (p.tries >= MAX_DELETE_TRIES) { this.dropFileDelete(fileId); return false; }
+    this.persist();
+    return true;
+  }
+
+  // ---------- Synchronisierung ----------
+
+  /**
+   * Übernimmt das Ergebnis eines Sync-Laufs. Wurde während des Laufs lokal etwas geändert,
+   * wird das Ergebnis mit dem aktuellen Stand zusammengeführt (die lokale Änderung ist jünger
+   * und bleibt erhalten) und der Bestand bleibt als "noch hochzuladen" markiert.
+   */
+  applySyncResult(merged, startVersion, remoteVersion) {
+    const changedMeanwhile = this.version !== startVersion;
+    const contentChanged = merged !== this.doc;
+    if (contentChanged) this.doc = changedMeanwhile ? mergeDocs(this.doc, merged) : merged;
+    this.ensureInbox();
+    this.meta.remoteVersion = remoteVersion;
+    this.meta.lastSync = Date.now();
+    if (!changedMeanwhile) this.meta.dirty = false;
+    this.persist();
+    if (contentChanged) this.emit(false);
+  }
+}
