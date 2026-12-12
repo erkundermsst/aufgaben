@@ -76,7 +76,21 @@ export class Store extends EventTarget {
     this.dispatchEvent(new CustomEvent('change', { detail: { local } }));
   }
 
+  /** Mehrere Änderungen als eine: gespeichert, gemeldet und abgeglichen wird erst am Ende. */
+  batch(fn) {
+    if (this.batching) return fn();
+    this.batching = true;
+    this.batchChanged = false;
+    try {
+      return fn();
+    } finally {
+      this.batching = false;
+      if (this.batchChanged) this.commit();
+    }
+  }
+
   commit() {
+    if (this.batching) { this.batchChanged = true; return; }
     this.version++;
     this.meta.dirty = true;
     this.persist();

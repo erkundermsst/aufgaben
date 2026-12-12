@@ -23,7 +23,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.5 · Übernahme aus Microsoft To Do';
+const APP_VERSION = '1.6 · Mehrere Aufgaben bearbeiten';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -57,6 +57,8 @@ let prevHash = null;
 let routedHash = null;
 let searchQuery = readSession(SEARCH_KEY);
 let stepDraft = { taskId: null, text: '' }; // angefangener, noch nicht hinzugefügter Schritt
+let selecting = false; // Mehrfachauswahl („Aufgaben auswählen“) aktiv
+const picked = new Set(); // ausgewählte Aufgaben
 
 function readSession(key) {
   try { return sessionStorage.getItem(key) || ''; } catch { return ''; }
@@ -193,6 +195,8 @@ function syncStatusHtml() {
 
 function renderMainSkeleton() {
   renderedView = route.view;
+  selecting = false; // andere Ansicht: Auswahl beenden
+  picked.clear();
   const v = route.view;
   if (!v) { els.main.innerHTML = ''; return; }
   if (v === SEARCH) {
@@ -217,14 +221,25 @@ function renderMainSkeleton() {
         <h1 class="view-title">${icon(SMART[v]?.icon ?? 'list')}<span class="view-name"></span></h1>
         <div class="view-sub"></div>
       </div>
-      <button class="icon-btn" data-action="view-menu" aria-label="Optionen für diese Liste" title="Optionen">${icon('more')}</button>
+      <button class="icon-btn head-menu" data-action="view-menu" aria-label="Optionen für diese Liste" title="Optionen">${icon('more')}</button>
+      <button class="sel-cancel" data-action="sel-cancel">Fertig</button>
     </header>
     <form class="add-task" autocomplete="off">
       <span class="add-plus" aria-hidden="true">${icon('plus')}</span>
       <input name="taskTitle" type="text" placeholder="Aufgabe hinzufügen" enterkeyhint="done" maxlength="500" aria-label="Neue Aufgabe">
       <button type="submit" class="add-btn" aria-label="Hinzufügen">${icon('check')}</button>
     </form>
-    <div class="task-scroll"></div>`;
+    <div class="task-scroll"></div>
+    <div class="select-bar" hidden>
+      <div class="select-count" role="status" aria-live="polite"></div>
+      <div class="select-actions">
+        <button class="sel-btn" data-action="sel-all">${icon('select')}<span>Alle</span></button>
+        <button class="sel-btn" data-action="sel-due">${icon('calendar')}<span>Datum</span></button>
+        <button class="sel-btn" data-action="sel-move">${icon('move')}<span>Verschieben</span></button>
+        <button class="sel-btn" data-action="sel-done">${icon('check')}<span>Erledigt</span></button>
+        <button class="sel-btn danger" data-action="sel-delete">${icon('trash')}<span>Löschen</span></button>
+      </div>
+    </div>`;
   updateMainHeader();
 }
 
@@ -281,6 +296,7 @@ function renderTaskList() {
   if (!open.length) html += emptyState(v, done.length);
   html += doneSection(v, done.length, () => done.map((t) => taskRow(t, showList)).join(''));
   setListHtml(box, html);
+  renderSelectBar();
 }
 
 function setListHtml(box, html) {
@@ -343,8 +359,8 @@ function taskRow(t, showList, hint = null) {
   const extras = (nAtt ? `<span class="meta-att" title="${nAtt === 1 ? '1 Anhang' : `${nAtt} Anhänge`}">${icon('paperclip')}${nAtt}</span>` : '')
     + (t.note && t.note.trim() ? `<span class="meta-note" title="Hat eine Notiz">${icon('note')}</span>` : '');
   const metaHtml = meta.join('<span class="sep">·</span>') + extras;
-  const cls = ['task', t.done && 'done', ds === 'overdue' && 'overdue', ds === 'today' && 'due-today', route.task === t.id && 'selected']
-    .filter(Boolean).join(' ');
+  const cls = ['task', t.done && 'done', ds === 'overdue' && 'overdue', ds === 'today' && 'due-today', route.task === t.id && 'selected',
+    selecting && picked.has(t.id) && 'picked'].filter(Boolean).join(' ');
   return `<li class="${cls}" data-id="${esc(t.id)}">
     <button class="check" data-action="toggle-done" aria-label="${t.done ? 'Als nicht erledigt markieren' : 'Als erledigt markieren'}" aria-pressed="${t.done}">${icon('check')}</button>
     <a class="task-body" href="${taskHref(route.view, t.id)}">
@@ -1127,12 +1143,17 @@ async function viewMenu() {
   const v = route.view;
   const isList = !SMART[v];
   const showing = !!ui.showDone[v];
-  const items = [{ value: 'done', label: showing ? 'Erledigte Aufgaben ausblenden' : 'Erledigte Aufgaben anzeigen', icon: 'eye' }];
+  const items = [
+    { value: 'select', label: 'Aufgaben auswählen', icon: 'select' },
+    { value: 'done', label: showing ? 'Erledigte Aufgaben ausblenden' : 'Erledigte Aufgaben anzeigen', icon: 'eye' },
+  ];
   if (isList) items.push({ value: 'rename', label: 'Liste umbenennen', icon: 'edit' });
   if (isList && v !== INBOX_ID) items.push({ value: 'delete', label: 'Liste löschen', icon: 'trash', danger: true });
 
   const choice = await sheetDialog(viewName(v), items);
-  if (choice === 'done') {
+  if (choice === 'select') {
+    startSelect();
+  } else if (choice === 'done') {
     ui.showDone[v] = !showing;
     saveUi();
     renderTaskList();
@@ -1153,6 +1174,148 @@ async function viewMenu() {
       location.replace(wide.matches ? viewHref('myday') : '#/');
     }
   }
+}
+
+// ---------- Mehrfachauswahl ----------
+// Über das Menü „…“ → „Aufgaben auswählen“. Antippen markiert statt zu öffnen; unten erscheint
+// eine Leiste für alle markierten Aufgaben: Datum, Verschieben, Erledigt, Löschen.
+
+const countText = (n) => (n === 1 ? '1 Aufgabe' : `${n} Aufgaben`);
+const pickedIds = () => [...picked].filter((id) => store.task(id));
+const visibleIds = () => [...els.main.querySelectorAll('.task[data-id]')].map((r) => r.dataset.id);
+
+function startSelect() {
+  selecting = true;
+  picked.clear();
+  if (route.task) location.replace(viewHref(route.view)); // Details schließen
+  renderTaskList();
+}
+
+function exitSelect() {
+  selecting = false;
+  picked.clear();
+  renderTaskList();
+}
+
+function togglePick(id) {
+  if (picked.has(id)) picked.delete(id); else picked.add(id);
+  els.main.querySelector(`.task[data-id="${CSS.escape(id)}"]`)?.classList.toggle('picked', picked.has(id));
+  renderSelectBar();
+}
+
+function renderSelectBar() {
+  els.main.classList.toggle('selecting', selecting);
+  const bar = els.main.querySelector('.select-bar');
+  if (!bar) return;
+  bar.hidden = !selecting;
+  if (!selecting) return;
+  for (const id of [...picked]) if (!store.task(id)) picked.delete(id); // inzwischen gelöscht
+  const n = picked.size;
+  bar.querySelector('.select-count').textContent = n ? `${countText(n)} ausgewählt` : 'Aufgaben antippen, um sie auszuwählen';
+  const visible = visibleIds();
+  const all = visible.length > 0 && visible.every((id) => picked.has(id));
+  bar.querySelector('[data-action="sel-all"] span').textContent = all ? 'Keine' : 'Alle';
+  bar.querySelector('[data-action="sel-all"]').disabled = !visible.length;
+  for (const b of bar.querySelectorAll('.sel-btn:not([data-action="sel-all"])')) b.disabled = !n;
+}
+
+function selAll() {
+  const visible = visibleIds();
+  if (visible.every((id) => picked.has(id))) picked.clear();
+  else visible.forEach((id) => picked.add(id));
+  renderTaskList();
+}
+
+/** Nimmt den Stand vorher auf, damit „Rückgängig“ ihn wiederherstellen kann. */
+function snapshot(ids, fields) {
+  return ids.map((id) => {
+    const t = store.task(id);
+    return { id, ...Object.fromEntries(fields.map((f) => [f, t[f] ?? null])) };
+  });
+}
+function restore(snap) {
+  store.batch(() => snap.forEach(({ id, ...fields }) => store.updateTask(id, fields)));
+}
+
+async function datePrompt(title) {
+  const closed = showDialog(`
+    <form class="dlg">
+      <h2>${esc(title)}</h2>
+      <input type="date" name="d" class="date-field" value="${today}" required aria-label="Datum">
+      <div class="dlg-actions">
+        <button type="button" class="btn" data-dlg-close="">Abbrechen</button>
+        <button type="submit" class="btn primary">Übernehmen</button>
+      </div>
+    </form>`);
+  const form = els.dialog.querySelector('form');
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!form.elements.d.value) return;
+    form.dataset.value = form.elements.d.value;
+    els.dialog.close('ok');
+  });
+  return (await closed) === 'ok' ? form.dataset.value : null;
+}
+
+async function selDue() {
+  const ids = pickedIds();
+  if (!ids.length) return;
+  const tomorrow = addDays(today, 1);
+  const monday = nextMonday(today);
+  const choice = await sheetDialog('Fälligkeitsdatum ändern', [
+    { value: 'today', label: 'Heute', icon: 'calendar' },
+    { value: 'tomorrow', label: 'Morgen', icon: 'calendar' },
+    { value: 'nextweek', label: 'Nächste Woche (Montag)', icon: 'calendar' },
+    { value: 'pick', label: 'Datum wählen …', icon: 'edit' },
+    { value: 'none', label: 'Fälligkeitsdatum entfernen', icon: 'close', danger: true },
+  ]);
+  if (!choice) return;
+  let due = { today, tomorrow, nextweek: monday, none: null }[choice];
+  if (choice === 'pick') {
+    due = await datePrompt('Fälligkeitsdatum wählen');
+    if (!due) return;
+  }
+  const snap = snapshot(ids, ['due', 'repeat']);
+  store.batch(() => ids.forEach((id) => store.setDue(id, due)));
+  exitSelect();
+  toast(`${countText(ids.length)}: ${due ? `fällig ${formatDue(due, today)}` : 'ohne Fälligkeitsdatum'}`, 'Rückgängig', () => restore(snap), 8000);
+}
+
+async function selMove() {
+  const ids = pickedIds();
+  if (!ids.length) return;
+  const items = store.lists().map((l) => ({ value: l.id, label: l.name, icon: 'list' }));
+  const target = await sheetDialog('In Liste verschieben', items);
+  if (!target || !store.list(target)) return;
+  const snap = snapshot(ids, ['listId']);
+  store.batch(() => ids.forEach((id) => store.updateTask(id, { listId: target })));
+  exitSelect();
+  toast(`${countText(ids.length)} nach „${listName(target)}“ verschoben`, 'Rückgängig', () => restore(snap), 8000);
+}
+
+function selDone() {
+  const ids = pickedIds().filter((id) => !store.task(id).done);
+  if (!ids.length) { exitSelect(); return; }
+  store.batch(() => ids.forEach((id) => store.completeTask(id, today)));
+  exitSelect();
+  toast(`${countText(ids.length)} erledigt`, 'Rückgängig', () => store.batch(() => ids.forEach((id) => store.uncompleteTask(id))), 8000);
+}
+
+async function selDelete() {
+  const ids = pickedIds();
+  if (!ids.length) return;
+  const ok = await confirmDialog({
+    title: `${countText(ids.length)} löschen?`,
+    text: 'Die ausgewählten Aufgaben werden auf allen Geräten gelöscht. Direkt danach können Sie das noch rückgängig machen.',
+    ok: 'Löschen',
+    danger: true,
+  });
+  if (!ok) return;
+  const removed = store.batch(() => ids.map((id) => store.deleteTask(id)).filter(Boolean));
+  exitSelect();
+  toast(`${countText(removed.length)} gelöscht`, 'Rückgängig', () => store.batch(() => removed.forEach((t) => store.restoreTask(t))), 8000);
+  // Anhänge erst nach der Frist für „Rückgängig“ in der Cloud löschen
+  if (removed.some((t) => t.attachments?.length)) setTimeout(() => sync.sync('cleanup'), FILE_DELETE_GRACE_MS + 1000);
 }
 
 function addTask(form) {
@@ -1462,6 +1625,12 @@ document.addEventListener('click', (e) => {
   const closer = target.closest('[data-dlg-close]');
   if (closer) { els.dialog.close(closer.dataset.dlgClose); return; }
 
+  // Mehrfachauswahl: Antippen einer Aufgabe markiert sie (statt sie zu öffnen oder abzuhaken)
+  if (selecting) {
+    const row = target.closest('#main .task[data-id]');
+    if (row) { e.preventDefault(); togglePick(row.dataset.id); return; }
+  }
+
   const el = target.closest('[data-action]');
   if (!el) return;
   // Steht der Cursor noch in einem Textfeld der Details (z. B. „Schritt hinzufügen“), erst das Feld
@@ -1520,6 +1689,12 @@ document.addEventListener('click', (e) => {
     case 'close-detail': goBack(viewHref(route.view)); break;
     case 'new-list': newList(); break;
     case 'view-menu': viewMenu(); break;
+    case 'sel-cancel': exitSelect(); break;
+    case 'sel-all': selAll(); break;
+    case 'sel-due': selDue(); break;
+    case 'sel-move': selMove(); break;
+    case 'sel-done': selDone(); break;
+    case 'sel-delete': selDelete(); break;
     case 'settings': openSettings(); break;
     case 'connect': connect(); break;
     case 'disconnect': disconnect(); break;
@@ -1560,6 +1735,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && t.classList?.contains('search-input')) { t.blur(); return; } // Tastatur schließen, Treffer stehen schon da
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && !els.dialog.open) { e.preventDefault(); openSearch(); return; }
   if (e.key === 'Escape' && t.classList?.contains('search-input') && t.value) { t.value = ''; onSearchInput(t); e.preventDefault(); return; }
+  if (e.key === 'Escape' && selecting && !els.dialog.open) { exitSelect(); return; }
   if (e.key === 'Escape' && route.task && !els.dialog.open) goBack(viewHref(route.view));
 });
 

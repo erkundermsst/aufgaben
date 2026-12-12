@@ -362,6 +362,37 @@ body.has-detail .detail { display: flex; border-left: 1px solid var(--border); }
 .group-title.g-today { color: var(--accent); }
 .group-count { font-weight: 600; color: var(--faint); }
 
+/* Mehrfachauswahl */
+.sel-cancel { display: none; min-height: 44px; padding: 0 12px; border-radius: 8px; color: var(--accent); font-size: 1.0625rem; font-weight: 700; }
+.sel-cancel:hover { background: var(--hover); }
+.main.selecting .sel-cancel { display: inline-flex; align-items: center; }
+.main.selecting .head-menu,
+.main.selecting .add-task { display: none; }
+.main.selecting .task { cursor: pointer; }
+.main.selecting .task .star { visibility: hidden; }
+.main.selecting .task .check .ic { background: transparent; border-color: var(--accent); stroke: transparent; transform: none; }
+.main.selecting .task.picked { background: var(--active); }
+.main.selecting .task.picked .check .ic { background: var(--accent); border-color: var(--accent); stroke: var(--on-accent); }
+.select-bar {
+  border-top: 1px solid var(--border); background: var(--side);
+  padding: 6px calc(8px + var(--safe-right)) calc(6px + var(--safe-bottom)) 8px;
+}
+.select-count { padding: 4px 8px 6px; text-align: center; font-weight: 700; color: var(--muted); }
+.select-actions { display: flex; justify-content: space-between; gap: 2px; max-width: 640px; margin: 0 auto; }
+/* Feste Schriftgröße: Die fünf Knöpfe müssen auch auf kleinen iPhones bei „Sehr groß“ nebeneinander passen */
+.sel-btn {
+  flex: 1 1 0; min-height: 56px; padding: 4px; border-radius: 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  color: var(--accent); font-size: 14px; font-weight: 700; line-height: 1.15; white-space: nowrap;
+}
+.sel-btn:hover:not(:disabled) { background: var(--hover); }
+.sel-btn .ic { width: 1.5rem; height: 1.5rem; }
+.sel-btn.danger { color: var(--danger); }
+.date-field {
+  width: 100%; min-height: 48px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 1rem;
+}
+
 .done-toggle {
   display: inline-flex; align-items: center; gap: 6px;
   margin: 16px 0 8px; padding: 6px 12px 6px 8px;
