@@ -16,6 +16,7 @@ import {
   badgeCount, badgeState, isAppleDevice, applyBadge, requestBadgePermission,
 } from './badge.js';
 
+const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
 const APP_VERSION = '1.3 · Dropbox, größere Schrift';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
@@ -136,7 +137,7 @@ function renderSidebar() {
   const scroll = oldNav ? oldNav.scrollTop : 0;
   els.sidebar.innerHTML = `
     <header class="side-head">
-      <div class="brand"><img class="brand-logo" src="icons/icon-192.png" alt=""><span>Aufgaben</span></div>
+      <div class="brand"><img class="brand-logo" src="icons/icon-192.png" alt=""><span>${APP_NAME}</span></div>
       <button class="icon-btn" data-action="settings" aria-label="Einstellungen" title="Einstellungen">${icon('settings')}</button>
     </header>
     <button class="search-open${route.view === SEARCH ? ' active' : ''}" data-action="open-search" title="Suchen (Strg + F)">${icon('search')}<span>Suchen</span></button>
@@ -221,11 +222,11 @@ function renderMainSkeleton() {
 
 function updateMainHeader() {
   const v = route.view;
-  if (!v) { document.title = 'Aufgaben'; return; }
-  if (v === SEARCH) { document.title = 'Suche – Aufgaben'; return; }
+  if (!v) { document.title = APP_NAME; return; }
+  if (v === SEARCH) { document.title = `Suche – ${APP_NAME}`; return; }
   els.main.querySelector('.view-name').textContent = viewName(v);
   els.main.querySelector('.view-sub').textContent = v === 'myday' ? formatLongDate(new Date()) : '';
-  document.title = `${viewName(v)} – Aufgaben`;
+  document.title = `${viewName(v)} – ${APP_NAME}`;
 }
 
 function tasksForView(v) {
@@ -673,7 +674,7 @@ function badgeSettingsHtml() {
       <p class="small">Die Zahl wird aktualisiert, wenn die App geöffnet ist. Wird über Nacht eine Aufgabe überfällig, zeigt das Symbol das erst nach dem nächsten Öffnen.</p>`,
     ask: `<p class="small">Dafür verlangt Apple die Erlaubnis für Mitteilungen. Die App schickt keine Mitteilungen.</p>
       <div class="btn-row"><button type="button" class="btn primary" data-action="allow-badge">Erlauben</button></div>`,
-    denied: '<p class="small">Die Erlaubnis für Mitteilungen ist abgelehnt. Einschalten können Sie sie in den iPhone-Einstellungen unter <b>Mitteilungen → Aufgaben</b>.</p>',
+    denied: '<p class="small">Die Erlaubnis für Mitteilungen ist abgelehnt. Einschalten können Sie sie in den iPhone-Einstellungen unter <b>Mitteilungen → To Do</b>.</p>',
     'not-installed': apple
       ? '<p class="small">Geht nur in der App vom Home-Bildschirm (Safari → Teilen → „Zum Home-Bildschirm“), nicht im normalen Safari-Fenster.</p>'
       : '<p class="small">Geht nur, wenn die App installiert ist (Chrome oder Edge: Symbol „App installieren“ rechts in der Adressleiste).</p>',
@@ -1035,7 +1036,7 @@ function settingsHtml() {
       <div class="code-box"></div>
     </section>
 
-    <footer class="set-foot">Aufgaben ${APP_VERSION}</footer>
+    <footer class="set-foot">${APP_NAME} ${APP_VERSION}</footer>
   </div>`;
 }
 

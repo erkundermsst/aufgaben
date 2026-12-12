@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "Aufgaben",
-  "short_name": "Aufgaben",
+  "name": "To Do",
+  "short_name": "To Do",
   "description": "Persönliche Aufgaben-App mit Dropbox-Synchronisierung",
   "lang": "de",
   "start_url": "./",
