@@ -9,7 +9,7 @@ import {
 } from './dates.js';
 import { icon } from './icons.js';
 import {
-  MAX_BYTES, safeFileName, formatSize, formatShortDate, fileKind, badgeText, cloudErrorText, processPendingDeletes,
+  MAX_BYTES, safeFileName, formatSize, formatShortDate, fileKind, badgeText, guessType, cloudErrorText, processPendingDeletes,
 } from './attachments.js';
 import { parseQuery, matchTask } from './search.js';
 import {
@@ -17,7 +17,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.3 · Dropbox, größere Schrift';
+const APP_VERSION = '1.3.1 · Anhänge am iPhone';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -26,6 +26,8 @@ const SMART = {
   planned: { name: 'Geplant', icon: 'calendar' },
 };
 const SEARCH = 'search';
+/** iPhone/iPad: Anhänge in der App anzeigen. Dropbox-Links bleiben dort im eingebetteten Browserfenster hängen. */
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const FONT_SIZES = { m: 'Normal', l: 'Groß', xl: 'Sehr groß' };
 const DEFAULT_FONT_SIZE = 'l';
 
@@ -531,7 +533,7 @@ function getLink(fileId) {
 }
 
 function prefetchLinks(t) {
-  if (!cloud.isConnected() || navigator.onLine === false) return;
+  if (IOS || !cloud.isConnected() || navigator.onLine === false) return;
   for (const a of t.attachments || []) {
     const key = String(a.fileId);
     if (freshLink(key) || linkRequests.has(key) || Date.now() - (linkFailedAt.get(key) || 0) < 60_000) continue;
@@ -796,6 +798,74 @@ async function openAttachment(taskId, attId) {
          <button type="button" class="btn primary" data-dlg-close="">OK</button>`;
   }
   if ((await closed) === 'remove') store.removeAttachment(taskId, attId);
+}
+
+// ---------- Anhänge anzeigen (iPhone/iPad) ----------
+// Die Datei wird über die Dropbox-Schnittstelle in die App geladen und hier angezeigt: Fotos,
+// PDFs, Videos und Töne direkt, alles andere über „Teilen / Sichern“ (z. B. in „Dateien“).
+
+let viewerFile = null;
+
+async function openViewer(taskId, attId) {
+  const att = findAttachment(taskId, attId);
+  if (!att) return;
+  if (!cloud.isConnected()) { needCloud(); return; }
+  if (navigator.onLine === false) {
+    toast('Keine Internetverbindung – Anhänge lassen sich nur online öffnen.', null, null, 8000);
+    return;
+  }
+  const type = att.type || guessType(att.name);
+  const kind = fileKind(att.name, type);
+  viewerFile = null;
+  const closed = showDialog(`
+    <div class="dlg viewer">
+      <header class="viewer-head">
+        <h2>${esc(att.name)}</h2>
+        <button type="button" class="icon-btn" data-dlg-close="" aria-label="Schließen" title="Schließen">${icon('close')}</button>
+      </header>
+      <div class="viewer-body"><p class="viewer-msg">Wird geladen …</p></div>
+      <div class="viewer-actions"></div>
+    </div>`);
+  const box = els.dialog.querySelector('.viewer');
+  const msg = box.querySelector('.viewer-msg');
+  let url = null;
+  closed.then(() => { viewerFile = null; if (url) URL.revokeObjectURL(url); });
+  try {
+    const blob = await cloud.downloadFile(att.fileId, type, (p) => {
+      if (msg.isConnected) msg.textContent = `Wird geladen … ${Math.round(p * 100)} %`;
+    });
+    if (!box.isConnected) return;
+    url = URL.createObjectURL(blob);
+    const body = box.querySelector('.viewer-body');
+    if (kind === 'image') body.innerHTML = `<img class="viewer-img" src="${url}" alt="${esc(att.name)}">`;
+    else if (kind === 'pdf') body.innerHTML = `<iframe class="viewer-frame" src="${url}" title="${esc(att.name)}"></iframe>`;
+    else if (type.startsWith('video/')) body.innerHTML = `<video class="viewer-media" src="${url}" controls playsinline></video>`;
+    else if (type.startsWith('audio/')) body.innerHTML = `<audio src="${url}" controls></audio>`;
+    else {
+      body.innerHTML = `<p class="viewer-msg">Diese Datei (${esc(badgeText(att.name, att.type))}, ${esc(formatSize(att.size))}) kann die App nicht selbst anzeigen. `
+        + 'Über „Teilen / Sichern“ öffnen Sie sie in einer anderen App oder sichern sie in „Dateien“.</p>';
+    }
+    const file = new File([blob], att.name, { type: blob.type || 'application/octet-stream' });
+    const canShare = typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+    box.querySelector('.viewer-actions').innerHTML = canShare
+      ? `<button type="button" class="btn primary" data-action="viewer-share">${icon('share')}<span>Teilen / Sichern</span></button>`
+      : `<a class="btn primary btn-link" href="${url}" download="${esc(att.name)}">Herunterladen</a>`;
+    viewerFile = file;
+  } catch (e) {
+    if (!box.isConnected) return;
+    const missing = e.code === 'path/not_found';
+    msg.textContent = missing
+      ? `Diese Datei gibt es in ${cloud.label} nicht mehr.`
+      : `Der Anhang lässt sich gerade nicht laden. ${cloudErrorText(e, cloud.label)}`;
+    if (missing) box.querySelector('.viewer-actions').innerHTML = '<button type="button" class="btn danger" data-dlg-close="remove">Anhang entfernen</button>';
+  }
+  if ((await closed) === 'remove') store.removeAttachment(taskId, attId);
+}
+
+/** Teilen-Menü des iPhones (Sichern in „Dateien“, „Bild sichern“, in anderer App öffnen). Läuft direkt im Antippen. */
+function shareViewerFile() {
+  if (!viewerFile) return;
+  navigator.share({ files: [viewerFile], title: viewerFile.name }).catch(() => { /* abgebrochen */ });
 }
 
 async function deleteAttachment(taskId, attId) {
@@ -1182,6 +1252,7 @@ document.addEventListener('click', (e) => {
     case 'delete-task': deleteTaskWithUndo(id); break;
     case 'add-att': pickFiles(id); break;
     case 'open-att': {
+      if (IOS) { e.preventDefault(); openViewer(id, el.dataset.att); break; }
       const url = freshLink(el.dataset.file);
       if (url) { el.href = url; break; } // Link liegt bereit: der Browser öffnet ihn selbst (neuer Tab)
       e.preventDefault();
@@ -1189,6 +1260,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'delete-att': deleteAttachment(id, el.dataset.att); break;
+    case 'viewer-share': shareViewerFile(); break;
     case 'toggle-step': toggleStep(id, el.closest('[data-step]')?.dataset.step); break;
     case 'delete-step': deleteStep(id, el.closest('[data-step]')?.dataset.step); break;
     case 'open-search': openSearch(); break;

@@ -373,6 +373,32 @@ export class Dropbox {
     return { url: r.link, expires: Date.now() + LINK_HOURS * 3600_000 };
   }
 
+  /**
+   * Lädt einen Anhang in die App (zum Anzeigen auf iPhone/iPad, wo die Links von Dropbox im
+   * eingebetteten Browserfenster hängen bleiben).
+   * @param type     Dateityp für die Anzeige (z. B. image/jpeg)
+   * @param onProgress Rückruf mit dem Anteil 0…1, falls Dropbox die Größe mitteilt
+   * @returns Blob
+   */
+  async downloadFile(fileId, type = '', onProgress = null) {
+    const res = await this.fetchApi(`${CONTENT}/2/files/download`, {
+      method: 'POST', headers: { 'Dropbox-API-Arg': headerJson({ path: String(fileId) }) },
+    });
+    const total = Number(res.headers.get('Content-Length')) || 0;
+    if (!onProgress || !total || !res.body?.getReader) return new Blob([await res.blob()], { type });
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.length;
+      onProgress(Math.min(1, received / total));
+    }
+    return new Blob(chunks, { type });
+  }
+
   /** Löscht eine Datei. Gibt es sie schon nicht mehr, zählt das ebenfalls als erledigt. */
   async deleteFile(fileId) {
     try {

@@ -56,6 +56,18 @@ export function fileKind(name, type = '') {
   return 'other';
 }
 
+const TYPES = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  heic: 'image/heic', heif: 'image/heif', bmp: 'image/bmp', svg: 'image/svg+xml', pdf: 'application/pdf',
+  mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/mp4', mp3: 'audio/mpeg', m4a: 'audio/mp4',
+  wav: 'audio/wav', txt: 'text/plain',
+};
+
+/** Dateityp aus der Endung, falls beim Hochladen keiner bekannt war (für die Anzeige). */
+export function guessType(name) {
+  return TYPES[extOf(name)] || 'application/octet-stream';
+}
+
 /** Kurzer Text im Kästchen vor dem Dateinamen, z. B. "PDF" oder "JPG". */
 export function badgeText(name, type = '') {
   const ext = extOf(name);
