@@ -56,6 +56,9 @@ export class SyncEngine extends EventTarget {
 
   async run() {
     let rounds = 0;
+    // War die App schon offline, laufen neue Versuche still im Hintergrund: Die Anzeige bleibt bei
+    // „Offline“, bis ein Abgleich wirklich klappt (statt jede Minute „Verbinde …“ zu zeigen).
+    this.retry = this.status.state === 'offline';
     // Dauert der Abgleich länger, soll die Anzeige nicht den alten Stand („Synchronisiert · …“) zeigen
     const slowTimer = setTimeout(() => { if (this.status.state === 'syncing') this.setStatus({ slow: true }); }, this.slowMs);
     try {
@@ -65,10 +68,10 @@ export class SyncEngine extends EventTarget {
         await this.once();
         rounds++;
       } while ((this.again || this.store.meta.dirty) && rounds < 4);
-      this.setStatus({ state: 'ok', at: this.store.meta.lastSync, message: '', slow: false });
+      this.setStatus({ state: 'ok', at: this.store.meta.lastSync, message: '', slow: false, retry: false });
     } catch (e) {
       const state = e.name === 'NetworkError' ? 'offline' : e.isAuth ? 'auth' : 'error';
-      this.setStatus({ state, message: e.message || String(e), slow: false });
+      this.setStatus({ state, message: e.message || String(e), slow: false, retry: false });
       if (state === 'error') console.error('Sync-Fehler', e);
     } finally {
       clearTimeout(slowTimer);
@@ -82,7 +85,7 @@ export class SyncEngine extends EventTarget {
 
   async once() {
     const { store, remote } = this;
-    this.setStatus({ state: 'syncing' });
+    this.setStatus({ state: 'syncing', retry: !!this.retry });
     const startVersion = store.version;
     const local = store.doc;
 

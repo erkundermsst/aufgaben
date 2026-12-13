@@ -23,7 +23,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.9 · Trennen und löschen';
+const APP_VERSION = '1.9.1 · Offline schneller';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -185,6 +185,7 @@ function syncText() {
   if (!cloud.isConnected()) return cloud.isConfigured() ? `Nur auf diesem Gerät · mit ${cloud.label} verbinden` : 'Nur auf diesem Gerät gespeichert';
   switch (s.state) {
     case 'syncing':
+      if (s.retry) return 'Offline · Änderungen werden nachgeholt'; // neuer Versuch nach Netzausfall: still im Hintergrund
       if (s.slow) return `Verbinde mit ${cloud.label} …`; // dauert länger: alten Stand nicht als aktuell zeigen
       return s.at ? `Synchronisiert · ${formatSyncTime(s.at)}` : 'Synchronisiere …';
     case 'ok': return `Synchronisiert · ${formatSyncTime(s.at)}`;
@@ -196,7 +197,8 @@ function syncText() {
 }
 
 function syncStatusHtml() {
-  const st = cloud.isConnected() ? sync.status.state : 'local';
+  let st = cloud.isConnected() ? sync.status.state : 'local';
+  if (st === 'syncing' && sync.status.retry) st = 'offline'; // neuer Versuch nach Netzausfall: weiter als offline zeigen
   const ic = st === 'offline' || st === 'local' ? 'cloudOff' : 'cloud';
   return `<button class="sync-status state-${st}" data-action="settings">${icon(ic)}<span>${esc(syncText())}</span></button>`;
 }

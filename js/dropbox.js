@@ -119,7 +119,11 @@ export class Dropbox {
   constructor(config) {
     this.label = 'Dropbox';
     this.clientId = String(config.dropboxAppKey || '').trim();
-    this.timeoutMs = Number(config.requestTimeoutMs) || 20000; // so lange auf eine Antwort von Dropbox warten
+    // So lange auf eine Antwort von Dropbox warten. Nötig, weil das iPhone im Flugmodus weder „offline“
+    // meldet noch Anfragen abbricht – sie hängen einfach. Kleine Abfragen (Anmeldung, „gibt es Neues?“)
+    // bekommen ein kürzeres Limit, damit schnell „Offline“ erscheint.
+    this.timeoutMs = Number(config.requestTimeoutMs) || 20000;
+    this.quickTimeoutMs = Math.min(10000, this.timeoutMs);
     const base = String(config.dropboxFolder || '').replace(/^\/+|\/+$/g, '');
     this.folder = base ? `/${base}` : '';
     this.file = `${this.folder}/tasks.json`;
@@ -229,7 +233,7 @@ export class Dropbox {
   async tokenRequest(body) {
     let res;
     try {
-      res = await fetchTimed(`${API}/oauth2/token`, { method: 'POST', body, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' }, this.timeoutMs);
+      res = await fetchTimed(`${API}/oauth2/token`, { method: 'POST', body, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' }, this.quickTimeoutMs);
     } catch {
       throw new NetworkError('Dropbox ist nicht erreichbar (offline?)');
     }
@@ -300,13 +304,14 @@ export class Dropbox {
     const token = await this.accessToken();
     // Zeitlimit für Abfragen, Downloads und kleine Uploads (tasks.json); große Anhänge dürfen länger dauern
     const big = typeof Blob !== 'undefined' && init.body instanceof Blob && init.body.size > 1_000_000;
+    const quick = url.startsWith(API); // Abfragen ohne Dateiinhalt (z. B. „gibt es Neues?“)
     let res;
     try {
       res = await fetchTimed(url, {
         ...init,
         headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` },
         cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
-      }, big ? 0 : this.timeoutMs);
+      }, big ? 0 : quick ? this.quickTimeoutMs : this.timeoutMs);
     } catch {
       throw new NetworkError('Dropbox ist nicht erreichbar (offline?)');
     }
