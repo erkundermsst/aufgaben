@@ -290,9 +290,17 @@ export class Store extends EventTarget {
     const due = repeat && t.due ? nextDue(t.due, repeat, today) : null;
     if (due) {
       const series = t.series || t.id;
-      const nextId = `${series}~${due}`;
-      const existing = this.doc.tasks[nextId];
-      if (existing && !existing.deleted) {
+      // Feste ID, damit zwei Geräte, die gleichzeitig abhaken, dieselbe Folgeaufgabe anlegen. Eine schon
+      // vorhandene Aufgabe mit dieser ID wird aber nur übernommen, wenn sie wirklich dieser Termin ist:
+      // Wurde ihr Datum inzwischen geändert (z. B. auf gestern), ist sie eine andere Aufgabe – dann eine neue
+      // anlegen, sonst gäbe es keine offene Folgeaufgabe („Nächste Wiederholung: Gestern“).
+      let nextId = `${series}~${due}`;
+      let existing = this.doc.tasks[nextId];
+      for (let n = 2; existing && !existing.deleted && existing.due !== due && n < 100; n++) {
+        nextId = `${series}~${due}~${n}`;
+        existing = this.doc.tasks[nextId];
+      }
+      if (existing && !existing.deleted && existing.due === due) {
         next = existing;
       } else {
         const ts = stamp(existing);
