@@ -24,7 +24,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.12 · Suche unten';
+const APP_VERSION = '1.13 · Geplant täglich';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -1318,7 +1318,7 @@ async function msImport() {
   }
   if (result.existing) notes.push(`${result.existing} Aufgaben gab es hier schon (frühere Übernahme); sie wurden nicht noch einmal angelegt.`);
   if (s.skippedDone) notes.push(`${s.skippedDone} erledigte Aufgaben wurden nicht übernommen (Haken war aus).`);
-  if (s.reminders) notes.push(`${s.reminders} Aufgaben hatten eine Erinnerung. Erinnerungen gibt es in dieser App noch nicht.`);
+  if (s.reminders) notes.push(`${s.reminders} Aufgaben hatten eine Erinnerung. Erinnerungen gibt es in dieser App nicht.`);
   if (s.approxRepeats) notes.push(`${s.approxRepeats} Wiederholungen wie „jeden ersten Montag“ wurden zu „monatlich bzw. jährlich am gleichen Tag“. Bitte bei Bedarf anpassen.`);
   if (attSkipped) notes.push(`Anhänge von ${attSkipped} Aufgaben wurden nicht übernommen, weil die App nicht mit Dropbox verbunden ist.`);
   if (attFailed) notes.push(`Bei ${attFailed} Aufgaben ließen sich Anhänge nicht übertragen (${attLastError}). Eine weitere Übernahme holt sie nach.`);
@@ -1550,7 +1550,12 @@ function addTask(form) {
   const fields = { title, listId: SMART[v] ? INBOX_ID : v };
   if (v === 'myday') fields.myDay = today;
   if (v === 'important') fields.important = true;
-  if (v === 'planned') fields.due = today;
+  if (v === 'planned') {
+    // In „Geplant“: heute fällig und gleich täglich wiederholend (Wunsch des Nutzers), damit ein
+    // versehentliches Abhaken die Aufgabe nicht verschwinden lässt. Ändern über „Wiederholen“.
+    fields.due = today;
+    fields.repeat = presetRepeat('daily', today);
+  }
   const id = store.createTask(fields);
   input.value = '';
   form.classList.remove('has-text');
