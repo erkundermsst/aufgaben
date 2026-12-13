@@ -6,6 +6,8 @@
 // ({ id, deleted: true, updatedAt }) erhalten, damit sie auf anderen Geräten nicht wieder
 // auftauchen. Löschvermerke werden nach TOMBSTONE_DAYS Tagen entfernt.
 
+import { normalizeRepeat } from './repeat.js';
+
 export const FORMAT = 1;
 export const TOMBSTONE_DAYS = 180;
 
@@ -13,17 +15,70 @@ export function emptyDoc() {
   return { format: FORMAT, lists: {}, tasks: {} };
 }
 
-/** Übernimmt nur gültige Einträge; unbekannte Felder bleiben erhalten. */
+// ---------- Prüfen der Daten ----------
+// tasks.json kommt von außen (Dropbox) und könnte beschädigt oder manipuliert sein. Bevor die App
+// etwas davon verwendet, bekommt jedes bekannte Feld den erwarteten Typ; Unpassendes wird ersetzt.
+// So kann eine fehlerhafte Datei die App weder lahmlegen noch interne Tabellen verbiegen.
+
+/** Namen, die in JavaScript-Objekten eine Sonderbedeutung haben – nie als ID annehmen. */
+const BAD_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const text = (v, max) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, max);
+const num = (v, fallback) => (Number.isFinite(v) ? v : fallback);
+const day = (v) => (typeof v === 'string' && DAY.test(v) ? v : null);
+
+function cleanStep(s) {
+  return { ...s, id: text(s.id, 100), title: text(s.title, 2000), done: s.done === true };
+}
+
+function cleanAttachment(a) {
+  return {
+    ...a,
+    id: text(a.id, 100),
+    fileId: text(a.fileId, 300),
+    name: text(a.name, 300) || 'Anhang',
+    size: num(a.size, 0),
+    type: text(a.type, 200),
+    addedAt: num(a.addedAt, 0),
+  };
+}
+
+function cleanTask(t) {
+  if (t.deleted) return { id: t.id, deleted: true, updatedAt: t.updatedAt };
+  const out = {
+    ...t,
+    listId: typeof t.listId === 'string' && !BAD_IDS.has(t.listId) ? t.listId : 'inbox',
+    title: text(t.title, 2000),
+    note: text(t.note, 100_000),
+    due: day(t.due),
+    done: t.done === true,
+    doneAt: Number.isFinite(t.doneAt) ? t.doneAt : null,
+    important: t.important === true,
+    myDay: day(t.myDay),
+    steps: Array.isArray(t.steps) ? t.steps.filter(isObj).slice(0, 500).map(cleanStep) : [],
+    attachments: Array.isArray(t.attachments) ? t.attachments.filter(isObj).slice(0, 200).map(cleanAttachment) : [],
+    createdAt: num(t.createdAt, t.updatedAt),
+  };
+  if ('repeat' in t) out.repeat = normalizeRepeat(t.repeat);
+  return out;
+}
+
+function cleanList(l) {
+  if (l.deleted) return { id: l.id, deleted: true, updatedAt: l.updatedAt };
+  return { ...l, name: text(l.name, 200) || 'Liste', order: num(l.order, 0), createdAt: num(l.createdAt, 0) };
+}
+
+/** Übernimmt nur gültige Einträge und bringt ihre Felder in Form; unbekannte Felder bleiben erhalten. */
 export function normalizeDoc(raw) {
   const doc = emptyDoc();
-  if (!raw || typeof raw !== 'object') return doc;
-  for (const key of ['lists', 'tasks']) {
+  if (!isObj(raw)) return doc;
+  for (const [key, clean] of [['lists', cleanList], ['tasks', cleanTask]]) {
     const src = raw[key];
-    if (!src || typeof src !== 'object') continue;
+    if (!isObj(src)) continue;
     for (const [id, rec] of Object.entries(src)) {
-      if (rec && typeof rec === 'object' && rec.id === id && typeof rec.updatedAt === 'number') {
-        doc[key][id] = rec;
-      }
+      if (BAD_IDS.has(id) || id.length > 200) continue;
+      if (isObj(rec) && rec.id === id && Number.isFinite(rec.updatedAt)) doc[key][id] = clean(rec);
     }
   }
   return doc;

@@ -23,7 +23,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.9.1 · Offline schneller';
+const APP_VERSION = '1.10 · Sicherheitsprüfung';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -96,7 +96,12 @@ const normHash = (h) => (h && h !== '#' ? h : '#/');
 
 function parseHash() {
   const m = location.hash.match(/^#\/l\/([^/]+)(?:\/t\/([^/]+))?$/);
-  return m ? { view: decodeURIComponent(m[1]), task: m[2] ? decodeURIComponent(m[2]) : null } : { view: null, task: null };
+  if (!m) return { view: null, task: null };
+  try {
+    return { view: decodeURIComponent(m[1]), task: m[2] ? decodeURIComponent(m[2]) : null };
+  } catch {
+    return { view: null, task: null }; // kaputte Adresse (z. B. „%E0“): zur Übersicht statt Absturz
+  }
 }
 
 const viewExists = (v) => !!SMART[v] || v === SEARCH || !!store.list(v);
@@ -499,6 +504,8 @@ function renderDetail(force = false) {
     </footer>`;
   autosize(els.detail.querySelector('.title-input'));
   for (const el of els.detail.querySelectorAll('.step-input')) autosize(el);
+  // Breite der Fortschrittsbalken per Skript setzen (die Schutzregeln der Seite verbieten style-Attribute)
+  for (const el of els.detail.querySelectorAll('.att-bar-fill[data-p]')) el.style.width = `${el.dataset.p}%`;
   if (scroll) els.detail.querySelector('.detail-scroll').scrollTop = scroll;
   prefetchLinks(t);
 }
@@ -547,7 +554,7 @@ function uploadRow(u) {
           <span class="att-main">
             <span class="att-badge kind-${fileKind(u.name, u.type)}">${esc(badgeText(u.name, u.type))}</span>
             <span class="att-text"><span class="att-name">${esc(u.name)}</span>
-              <span class="att-sub"><span class="att-bar"><span class="att-bar-fill" style="width:${Math.round(u.progress * 100)}%"></span></span>
+              <span class="att-sub"><span class="att-bar"><span class="att-bar-fill" data-p="${Math.round(u.progress * 100)}"></span></span>
               <span class="att-pct">${uploadLabel(u)}</span></span></span>
           </span>
         </div>`;
@@ -1083,13 +1090,20 @@ async function openViewer(taskId, attId) {
   const box = els.dialog.querySelector('.viewer');
   const msg = box.querySelector('.viewer-msg');
   let url = null;
-  closed.then(() => { viewerFile = null; if (url) URL.revokeObjectURL(url); });
+  let downloadUrl = null;
+  closed.then(() => {
+    viewerFile = null;
+    if (url) URL.revokeObjectURL(url);
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+  });
   try {
     const blob = await cloud.downloadFile(att.fileId, type, (p) => {
       if (msg.isConnected) msg.textContent = `Wird geladen … ${Math.round(p * 100)} %`;
     });
     if (!box.isConnected) return;
-    url = URL.createObjectURL(blob);
+    // Nur sichere Darstellungen: Eine „PDF“ wird immer als PDF gezeigt, nie als Webseite – auch wenn der
+    // gespeicherte Dateityp etwas anderes behauptet (sonst liefe eine eingeschleuste Seite mit den Rechten der App).
+    url = URL.createObjectURL(kind === 'pdf' ? new Blob([blob], { type: 'application/pdf' }) : blob);
     const body = box.querySelector('.viewer-body');
     if (kind === 'image') body.innerHTML = `<img class="viewer-img" src="${url}" alt="${esc(att.name)}">`;
     else if (kind === 'pdf') body.innerHTML = `<iframe class="viewer-frame" src="${url}" title="${esc(att.name)}"></iframe>`;
@@ -1101,9 +1115,11 @@ async function openViewer(taskId, attId) {
     }
     const file = new File([blob], att.name, { type: blob.type || 'application/octet-stream' });
     const canShare = typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+    // Herunterladen als reine Datei: wird gespeichert, nie in der App geöffnet
+    if (!canShare) downloadUrl = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
     box.querySelector('.viewer-actions').innerHTML = canShare
       ? `<button type="button" class="btn primary" data-action="viewer-share">${icon('share')}<span>Teilen / Sichern</span></button>`
-      : `<a class="btn primary btn-link" href="${url}" download="${esc(att.name)}">Herunterladen</a>`;
+      : `<a class="btn primary btn-link" href="${downloadUrl}" download="${esc(att.name)}">Herunterladen</a>`;
     viewerFile = file;
   } catch (e) {
     if (!box.isConnected) return;
@@ -1255,6 +1271,8 @@ async function msImport() {
       }
     }
   }
+
+  client.token = ''; // Zugangsschlüssel von Microsoft nicht länger als nötig im Speicher halten
 
   // Schritt 5: Bericht
   const s = plan.stats;
@@ -1611,7 +1629,7 @@ function sheetDialog(title, items) {
   return showDialog(`
     <div class="dlg sheet">
       <h2>${esc(title)}</h2>
-      ${items.map((i) => `<button type="button" class="sheet-item${i.danger ? ' danger' : ''}" data-dlg-close="${i.value}">${icon(i.icon)}<span>${esc(i.label)}</span></button>`).join('')}
+      ${items.map((i) => `<button type="button" class="sheet-item${i.danger ? ' danger' : ''}" data-dlg-close="${esc(i.value)}">${icon(i.icon)}<span>${esc(i.label)}</span></button>`).join('')}
       <button type="button" class="btn sheet-cancel" data-dlg-close="">Abbrechen</button>
     </div>`);
 }
@@ -1737,11 +1755,14 @@ async function disconnect() {
       <div class="dlg-actions"><button type="button" class="btn" data-dlg-close="">Abbrechen</button></div>
     </div>`);
   if (choice === 'keep') {
+    showDialog(`<div class="dlg"><h2>Trenne …</h2><p>Die Anmeldung wird bei ${esc(cloud.label)} abgemeldet.</p></div>`);
+    const revoked = await cloud.revoke(); // Schlüssel auch bei Dropbox ungültig machen
+    if (els.dialog.open) els.dialog.close('');
     cloud.logout();
     linkCache.clear();
     sync.setStatus({ state: 'local', message: '' });
     renderSidebar();
-    toast('Verbindung getrennt');
+    toast(revoked ? 'Verbindung getrennt' : `Verbindung getrennt. ${cloud.label} war nicht erreichbar – die Anmeldung wurde nur auf diesem Gerät vergessen.`, null, null, revoked ? 6000 : 10000);
   } else if (choice === 'wipe') {
     await disconnectAndWipe();
   }
@@ -1774,12 +1795,13 @@ async function disconnectAndWipe() {
   } else if (els.dialog.open) {
     els.dialog.close('');
   }
+  const revoked = await cloud.revoke(); // Schlüssel auch bei Dropbox ungültig machen (wichtig an fremden Rechnern)
   cloud.logout();
   store.wipe();
   for (const key of Object.keys(localStorage)) {
     if (key.startsWith('aufgaben.')) { try { localStorage.removeItem(key); } catch { /* egal */ } } // Einstellungen dieses Geräts
   }
-  try { sessionStorage.clear(); sessionStorage.setItem(WIPED_KEY, '1'); } catch { /* egal */ }
+  try { sessionStorage.clear(); sessionStorage.setItem(WIPED_KEY, revoked ? 'abgemeldet' : 'lokal'); } catch { /* egal */ }
   // Neu laden, damit nichts davon im Speicher der Seite bleibt
   const url = `${location.pathname}#/`;
   if (location.search) location.replace(url);
@@ -2006,7 +2028,33 @@ function checkDay() {
 
 // ================= Start =================
 
+/**
+ * Schutz vor Einbetten in fremde Seiten (Clickjacking): GitHub Pages kann das per Server nicht verbieten.
+ * In einem Rahmen startet die App nur, wenn die umgebende Seite von derselben Adresse stammt (eigene Tests).
+ */
+function framedByOtherSite() {
+  if (window.top === window.self) return false;
+  try {
+    return window.top.location.origin !== location.origin;
+  } catch {
+    return true; // fremde Seite: Zugriff verweigert
+  }
+}
+
 function init() {
+  if (framedByOtherSite()) {
+    document.body.textContent = '';
+    const p = document.createElement('p');
+    p.className = 'noscript';
+    const a = document.createElement('a');
+    a.href = location.href;
+    a.target = '_top';
+    a.rel = 'noopener noreferrer';
+    a.textContent = 'To Do in einem eigenen Fenster öffnen';
+    p.append('Diese App lässt sich aus Sicherheitsgründen nicht in andere Seiten einbetten. ', a);
+    document.body.append(p);
+    return;
+  }
   applyFontSize();
   // Rückkehr von der Dropbox-Anmeldung? Dann wird der Schlüssel gerade abgeholt (Promise)
   const redirect = cloud.handleRedirect();
@@ -2035,9 +2083,13 @@ function init() {
   onRoute();
   setTimeout(maybeAskBadge, 1500);
   try {
-    if (sessionStorage.getItem(WIPED_KEY)) {
+    const wiped = sessionStorage.getItem(WIPED_KEY);
+    if (wiped) {
       sessionStorage.removeItem(WIPED_KEY);
-      toast(`Verbindung getrennt. Die Aufgaben wurden von diesem Gerät gelöscht und liegen weiter in ${cloud.label}.`, null, null, 10000);
+      const extra = wiped === 'lokal'
+        ? ` Abmelden bei ${cloud.label} hat nicht geklappt: Entfernen Sie die App dort unter „Einstellungen → Verbundene Apps“, wenn Sie sichergehen möchten.`
+        : '';
+      toast(`Verbindung getrennt. Die Aufgaben wurden von diesem Gerät gelöscht und liegen weiter in ${cloud.label}.${extra}`, null, null, wiped === 'lokal' ? 15000 : 10000);
     }
   } catch { /* egal */ }
 

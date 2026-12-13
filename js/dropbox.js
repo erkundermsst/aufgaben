@@ -78,6 +78,26 @@ async function errorOf(res) {
 
 /** Hochladen mit Fortschrittsanzeige (fetch kann das nicht). */
 /**
+ * Verweis auf einen Anhang: nur Dropbox-Datei-IDs („id:…“), nie Pfade. Sonst könnte eine manipulierte
+ * tasks.json über einen „Anhang“ z. B. „/tasks.json“ öffnen oder löschen lassen.
+ */
+export function fileRef(fileId) {
+  const s = String(fileId ?? '');
+  if (!/^id:[A-Za-z0-9_\-+=]{1,200}$/.test(s)) throw new ApiError('bad_file_id', 'Ungültiger Verweis auf eine Datei.');
+  return s;
+}
+
+/** Links zum Öffnen nur von Dropbox selbst (https, eigene Adressen von Dropbox). */
+export function isDropboxLink(link) {
+  try {
+    const u = new URL(String(link));
+    return u.protocol === 'https:' && /(^|\.)(dropboxusercontent\.com|dropbox\.com)$/.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * fetch mit Zeitlimit bis zur Antwort. Ohne Limit bliebe die App bei stummem Netz (Funkloch) ewig beim
  * Abgleich hängen, und „Offline“ erschiene nie. ms = 0: ohne Limit (große Uploads).
  */
@@ -155,6 +175,17 @@ export class Dropbox {
     localStorage.removeItem(KEY_AUTH);
   }
 
+  /**
+   * Meldet dieses Gerät bei Dropbox ab: Zugangsschlüssel und dauerhafte Anmeldung werden dort ungültig.
+   * So nützt eine Kopie des Schlüssels (z. B. von einem fremden Rechner) niemandem mehr. Andere Geräte
+   * haben eigene Anmeldungen und bleiben verbunden. Liefert false, wenn Dropbox nicht erreichbar war.
+   */
+  async revoke(maxWaitMs = 5000) {
+    if (!this.auth?.refresh) return false;
+    const attempt = this.rpc('auth/token/revoke').then(() => true, () => false);
+    return Promise.race([attempt, new Promise((r) => setTimeout(() => r(false), maxWaitMs))]);
+  }
+
   /** Dropbox im Browser (Ausweg, falls ein Anhang sich nicht direkt öffnen lässt). */
   webUrl() {
     return 'https://www.dropbox.com/home/Apps';
@@ -194,17 +225,20 @@ export class Dropbox {
     const query = new URLSearchParams(location.search);
     if (!query.has('code') && !query.has('error')) return null;
     const pkce = readJson(KEY_PKCE);
-    if (!pkce && !query.has('state')) return null;
 
     history.replaceState(null, '', location.pathname + location.hash); // Code aus der Adresszeile entfernen
     localStorage.removeItem(KEY_PKCE);
 
-    if (query.has('error')) {
-      const why = query.get('error') === 'access_denied' ? 'Zugriff nicht erlaubt' : query.get('error_description') || query.get('error');
-      return Promise.resolve({ error: `Dropbox hat die Anmeldung nicht durchgeführt (${why}).` });
-    }
-    if (!pkce?.verifier || query.get('state') !== pkce.state) {
+    // Keine Anmeldung offen (z. B. ein fremder, präparierter Link): still ignorieren, keinen Text anzeigen
+    if (!pkce?.verifier) return null;
+    const fresh = Date.now() - (Number(pkce.at) || 0) < 30 * 60_000;
+    if (query.get('state') !== pkce.state || !fresh) {
       return Promise.resolve({ error: 'Die Anmeldung konnte nicht bestätigt werden (Sicherheitsprüfung). Bitte noch einmal „Mit Dropbox verbinden“ wählen.' });
+    }
+    if (query.has('error')) {
+      // Text von Dropbox nur nach bestandener Prüfung zeigen, gekürzt
+      const why = query.get('error') === 'access_denied' ? 'Zugriff nicht erlaubt' : String(query.get('error_description') || query.get('error')).slice(0, 160);
+      return Promise.resolve({ error: `Dropbox hat die Anmeldung nicht durchgeführt (${why}).` });
     }
     return this.exchange(query.get('code'), pkce.verifier)
       .then(() => ({ ok: true }))
@@ -391,8 +425,8 @@ export class Dropbox {
 
   /** Link zum Öffnen einer Datei (gilt laut Dropbox vier Stunden). */
   async fileLink(fileId) {
-    const r = await this.rpc('files/get_temporary_link', { path: String(fileId) });
-    if (typeof r.link !== 'string' || !r.link.startsWith('https://')) throw new ApiError(-1, 'Dropbox hat keinen gültigen Link geliefert.');
+    const r = await this.rpc('files/get_temporary_link', { path: fileRef(fileId) });
+    if (!isDropboxLink(r.link)) throw new ApiError(-1, 'Dropbox hat keinen gültigen Link geliefert.');
     return { url: r.link, expires: Date.now() + LINK_HOURS * 3600_000 };
   }
 
@@ -405,7 +439,7 @@ export class Dropbox {
    */
   async downloadFile(fileId, type = '', onProgress = null) {
     const res = await this.fetchApi(`${CONTENT}/2/files/download`, {
-      method: 'POST', headers: { 'Dropbox-API-Arg': headerJson({ path: String(fileId) }) },
+      method: 'POST', headers: { 'Dropbox-API-Arg': headerJson({ path: fileRef(fileId) }) },
     });
     const total = Number(res.headers.get('Content-Length')) || 0;
     if (!onProgress || !total || !res.body?.getReader) return new Blob([await res.blob()], { type });
@@ -422,10 +456,15 @@ export class Dropbox {
     return new Blob(chunks, { type });
   }
 
-  /** Löscht eine Datei. Gibt es sie schon nicht mehr, zählt das ebenfalls als erledigt. */
+  /** Löscht einen Anhang (nur über seine Datei-ID). Gibt es ihn schon nicht mehr, zählt das als erledigt. */
   async deleteFile(fileId) {
+    return this.remove(fileRef(fileId));
+  }
+
+  /** Löscht über ID oder festen Pfad – nur intern (Verbindungstest), nie mit Werten aus tasks.json. */
+  async remove(ref) {
     try {
-      await this.rpc('files/delete_v2', { path: String(fileId) });
+      await this.rpc('files/delete_v2', { path: ref });
     } catch (e) {
       if (e.code !== 'path_lookup/not_found') throw e;
     }
@@ -496,7 +535,7 @@ export class Dropbox {
       await step('Anhänge: Link zum Öffnen', async () => { await this.fileLink(att.fileid); return 'ok'; });
     }
     await step('Aufräumen', async () => {
-      await this.deleteFile(path);
+      await this.remove(path); // eigene Testdatei mit festem Pfad
       if (att) await this.deleteFile(att.fileid);
       return 'ok';
     });

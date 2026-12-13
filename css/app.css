@@ -753,3 +753,6 @@ dialog::backdrop { background: rgba(0, 0, 0, .4); }
 .toast.show { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
 .toast-btn { padding: 8px 10px; border-radius: 6px; color: #9cc3ff; font-weight: 700; white-space: nowrap; }
 .toast-btn:hover { background: rgba(255, 255, 255, .1); }
+
+/* Hinweis ohne JavaScript (statt style-Attribut, siehe Schutzregeln in index.html) */
+.noscript { padding: 2em; }

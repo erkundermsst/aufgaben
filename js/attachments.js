@@ -107,6 +107,7 @@ export async function processPendingDeletes(store, cloud, now = Date.now()) {
       store.dropFileDelete(p.fileId);
       deleted++;
     } catch (e) {
+      if (e.code === 'bad_file_id') { store.dropFileDelete(p.fileId); continue; } // kein gültiger Verweis: nie löschen
       if (e.name === 'NetworkError' || e.isAuth) break; // später noch einmal
       if (!store.fileDeleteFailed(p.fileId)) console.warn('Anhang konnte in Dropbox nicht gelöscht werden', p.fileId, e);
     }
