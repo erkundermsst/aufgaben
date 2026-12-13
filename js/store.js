@@ -61,7 +61,19 @@ export class Store extends EventTarget {
     }
   }
 
+  /**
+   * Löscht alle Aufgaben dieses Geräts aus dem Browser (beim Trennen, z. B. an einem fremden Rechner).
+   * Danach wird nichts mehr gespeichert; die App lädt die Seite gleich neu.
+   */
+  wipe() {
+    this.wiped = true;
+    for (const key of [KEY_DOC, KEY_META]) {
+      try { this.storage.removeItem(key); } catch { /* egal */ }
+    }
+  }
+
   persist() {
+    if (this.wiped) return;
     try {
       this.storage.setItem(KEY_DOC, JSON.stringify(this.doc));
       this.storage.setItem(KEY_META, JSON.stringify(this.meta));

@@ -23,7 +23,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.8.2 · Offline-Anzeige';
+const APP_VERSION = '1.9 · Trennen und löschen';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -1719,19 +1719,69 @@ function connect() {
   cloud.login().catch((e) => toast(e.message, null, null, 8000));
 }
 
+const WIPED_KEY = 'aufgaben.wiped'; // Hinweis nach dem Neuladen (sessionStorage)
+
 async function disconnect() {
-  const ok = await confirmDialog({
-    title: `Verbindung zu ${cloud.label} trennen?`,
-    text: `Ihre Aufgaben bleiben auf diesem Gerät und in ${cloud.label} erhalten, werden aber nicht mehr abgeglichen.`,
-    ok: 'Trennen',
-    danger: true,
-  });
-  if (!ok) return;
+  const choice = await showDialog(`
+    <div class="dlg">
+      <h2>Verbindung zu ${esc(cloud.label)} trennen?</h2>
+      <p>Ihre Aufgaben bleiben in ${esc(cloud.label)} erhalten. Auf diesem Gerät werden sie nicht mehr abgeglichen.</p>
+      <div class="choice-list">
+        <button type="button" class="choice" data-dlg-close="keep">
+          <b>Nur trennen</b><span>Die Aufgaben bleiben auf diesem Gerät.</span></button>
+        <button type="button" class="choice danger" data-dlg-close="wipe">
+          <b>Trennen und von diesem Gerät löschen</b><span>Zum Beispiel an einem fremden oder geteilten Rechner.</span></button>
+      </div>
+      <div class="dlg-actions"><button type="button" class="btn" data-dlg-close="">Abbrechen</button></div>
+    </div>`);
+  if (choice === 'keep') {
+    cloud.logout();
+    linkCache.clear();
+    sync.setStatus({ state: 'local', message: '' });
+    renderSidebar();
+    toast('Verbindung getrennt');
+  } else if (choice === 'wipe') {
+    await disconnectAndWipe();
+  }
+}
+
+/** Erst alles nach Dropbox bringen, dann trennen und die Aufgaben aus diesem Browser löschen. */
+async function disconnectAndWipe() {
+  const busy = [...uploads.values()].filter((u) => u.state !== 'error').length;
+  if (busy) {
+    await confirmDialog({ title: 'Anhänge werden noch hochgeladen', text: 'Bitte warten Sie, bis alle Anhänge in Dropbox angekommen sind, und trennen Sie dann.', ok: 'OK' });
+    return;
+  }
+  showDialog(`<div class="dlg"><h2>Gleiche mit ${esc(cloud.label)} ab …</h2><p>Damit nichts verloren geht, wird vor dem Löschen noch einmal abgeglichen.</p></div>`);
+  await sync.sync('wipe');
+  while (sync.running) await sync.running; // ein zweiter Durchgang kann folgen
+  await processPendingDeletes(store, cloud, Infinity).catch(() => {}); // gelöschte Anhänge auch in Dropbox entfernen
+  const failedUploads = [...uploads.values()].filter((u) => u.state === 'error').length;
+  const synced = sync.status.state === 'ok' && !store.meta.dirty;
+  if (!synced || failedUploads) {
+    const why = !synced
+      ? `Der letzte Abgleich hat nicht geklappt (${sync.status.message || syncText()}).`
+      : `${failedUploads === 1 ? '1 Anhang wurde' : `${failedUploads} Anhänge wurden`} nicht hochgeladen.`;
+    const ok = await confirmDialog({
+      title: `Nicht alles ist in ${cloud.label} angekommen`,
+      text: `${why} Wenn Sie jetzt löschen, gehen die Änderungen dieses Geräts seit dem letzten Abgleich verloren. Besser: später mit Internet noch einmal versuchen.`,
+      ok: 'Trotzdem löschen',
+      danger: true,
+    });
+    if (!ok) return;
+  } else if (els.dialog.open) {
+    els.dialog.close('');
+  }
   cloud.logout();
-  linkCache.clear();
-  sync.setStatus({ state: 'local', message: '' });
-  renderSidebar();
-  toast('Verbindung getrennt');
+  store.wipe();
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('aufgaben.')) { try { localStorage.removeItem(key); } catch { /* egal */ } } // Einstellungen dieses Geräts
+  }
+  try { sessionStorage.clear(); sessionStorage.setItem(WIPED_KEY, '1'); } catch { /* egal */ }
+  // Neu laden, damit nichts davon im Speicher der Seite bleibt
+  const url = `${location.pathname}#/`;
+  if (location.search) location.replace(url);
+  else { history.replaceState(null, '', url); location.reload(); }
 }
 
 async function runSelfTest(button) {
@@ -1982,6 +2032,12 @@ function init() {
   wide.addEventListener('change', onRoute);
   onRoute();
   setTimeout(maybeAskBadge, 1500);
+  try {
+    if (sessionStorage.getItem(WIPED_KEY)) {
+      sessionStorage.removeItem(WIPED_KEY);
+      toast(`Verbindung getrennt. Die Aufgaben wurden von diesem Gerät gelöscht und liegen weiter in ${cloud.label}.`, null, null, 10000);
+    }
+  } catch { /* egal */ }
 
   Promise.resolve(redirect).then((r) => {
     if (r?.ok) {
@@ -2001,6 +2057,11 @@ function init() {
     if (document.visibilityState !== 'visible') return;
     checkDay();
     sync.sync('visible');
+  });
+  // In einem anderen Tab getrennt (und vielleicht gelöscht): diesen Tab neu laden, sonst holt er die
+  // Aufgaben mit seiner alten Anmeldung wieder aus Dropbox
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'aufgaben.dropbox.v1' && !e.newValue && cloud.isConnected()) location.reload();
   });
   window.addEventListener('online', () => sync.sync('online'));
   window.addEventListener('offline', () => sync.markOffline());
