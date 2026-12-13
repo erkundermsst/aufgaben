@@ -13,6 +13,7 @@ import {
 } from './attachments.js';
 import { parseQuery, matchTask } from './search.js';
 import { extractLinks } from './links.js';
+import { processInbox } from './eingang.js';
 import {
   presetRepeat, repeatLabel, normalizeRepeat, UNIT_NAMES, WEEKDAYS,
 } from './repeat.js';
@@ -24,7 +25,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.15.1 · Start mit Geplant';
+const APP_VERSION = '1.16 · Eingang für Kurzbefehle';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -1377,6 +1378,26 @@ function cleanupFiles() {
     .finally(() => { cleaning = null; });
 }
 
+let inboxRun = null;
+let inboxAt = 0;
+const INBOX_PAUSE_MS = 20000;
+/**
+ * Ordner „Eingang“ abholen (nach einem erfolgreichen Abgleich, höchstens alle 20 Sekunden): Textdateien,
+ * die z. B. ein Kurzbefehl vom iPhone dort abgelegt hat, werden zu Aufgaben in „Geplant“.
+ */
+function checkInbox() {
+  if (inboxRun || !cloud.isConnected() || !cloud.inboxFiles || Date.now() - inboxAt < INBOX_PAUSE_MS) return;
+  inboxAt = Date.now();
+  inboxRun = processInbox(store, cloud, { today, daily: newTaskDaily() })
+    .then(({ added }) => {
+      if (!added) return;
+      toast(added === 1 ? '1 Aufgabe aus dem Eingang ist jetzt in „Geplant“.' : `${added} Aufgaben aus dem Eingang sind jetzt in „Geplant“.`,
+        'Anzeigen', () => { location.hash = viewHref('planned'); });
+    })
+    .catch((e) => console.warn(`Eingang in ${cloud.label} nicht abgerufen`, e))
+    .finally(() => { inboxRun = null; });
+}
+
 async function newList() {
   const name = await promptDialog({ title: 'Neue Liste', placeholder: 'Name der Liste', ok: 'Erstellen' });
   if (!name) return;
@@ -1711,7 +1732,9 @@ function settingsHtml() {
         <dl class="kv">
           <dt>Konto</dt><dd>${esc(cloud.auth.email || '–')}</dd>
           <dt>Ordner</dt><dd>${esc(cloud.folderLabel)}</dd>
+          ${cloud.inboxFolder ? `<dt>Eingang</dt><dd>${esc(cloud.folderLabel)} › Eingang</dd>` : ''}
         </dl>
+        ${cloud.inboxFolder ? '<p class="small">Textdateien im Ordner „Eingang“ (z. B. von einem Kurzbefehl auf dem iPhone-Sperrbildschirm) werden beim Abgleich zu Aufgaben in „Geplant“ und danach dort gelöscht.</p>' : ''}
         <div class="btn-row">
           <button type="button" class="btn primary" data-action="sync-now">Jetzt synchronisieren</button>
           <button type="button" class="btn" data-action="self-test">Verbindung testen</button>
@@ -2136,7 +2159,7 @@ function init() {
     const el = els.sidebar.querySelector('.sync-status');
     if (el) el.outerHTML = syncStatusHtml();
     refreshSettingsStatus();
-    if (sync.status.state === 'ok') cleanupFiles();
+    if (sync.status.state === 'ok') { cleanupFiles(); checkInbox(); }
   });
   document.body.append(filePicker);
   filePicker.addEventListener('change', () => {

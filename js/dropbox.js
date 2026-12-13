@@ -148,6 +148,7 @@ export class Dropbox {
     this.folder = base ? `/${base}` : '';
     this.file = `${this.folder}/tasks.json`;
     this.attFolder = `${this.folder}/attachments`;
+    this.inboxFolder = `${this.folder}/Eingang`; // Aufgaben per Kurzbefehl, siehe eingang.js
     this.folderLabel = `Dropbox › Apps › (Ihre App)${this.folder.replace(/\//g, ' › ')}`;
     this.attFolderLabel = `${this.folderLabel} › attachments`;
     this.historyHint = 'Ältere Fassungen finden Sie in Dropbox über die Datei → „Versionsverlauf“.';
@@ -469,6 +470,67 @@ export class Dropbox {
       if (e.code !== 'path_lookup/not_found') throw e;
     }
     return true;
+  }
+
+  // ---------- Eingang (Aufgaben per Kurzbefehl, siehe eingang.js) ----------
+
+  /**
+   * Dateien im Ordner „Eingang“. Fehlt der Ordner, wird er angelegt, damit er sich im Kurzbefehl
+   * als Ziel auswählen lässt.
+   */
+  async inboxFiles() {
+    try {
+      const r = await this.rpc('files/list_folder', { path: this.inboxFolder, limit: 100 });
+      return (Array.isArray(r?.entries) ? r.entries : []).filter((e) => e?.['.tag'] === 'file')
+        .map((e) => ({ id: e.id, name: e.name, size: e.size, modified: e.server_modified }));
+    } catch (e) {
+      if (e.code !== 'path/not_found') throw e;
+      try {
+        await this.rpc('files/create_folder_v2', { path: this.inboxFolder, autorename: false });
+      } catch (e2) {
+        if (e2.code !== 'path/conflict') throw e2; // gerade von einem anderen Gerät angelegt
+      }
+      return [];
+    }
+  }
+
+  /**
+   * Inhalt einer Eingangsdatei – nur über ihre Datei-ID und höchstens maxBytes. Wurde die Datei nach dem
+   * Auflisten gegen eine große ausgetauscht, wird sie nicht geladen (Fehler „too_big“, Datei bleibt liegen).
+   */
+  async readInboxFile(fileId, maxBytes) {
+    const res = await this.fetchApi(`${CONTENT}/2/files/download`, {
+      method: 'POST', headers: { 'Dropbox-API-Arg': headerJson({ path: fileRef(fileId) }) },
+    });
+    const tooBig = () => new ApiError('too_big', 'Eingangsdatei zu groß');
+    if (Number(res.headers.get('Content-Length')) > maxBytes) {
+      res.body?.cancel?.().catch(() => {});
+      throw tooBig();
+    }
+    if (!res.body?.getReader) {
+      const text = await res.text();
+      if (new Blob([text]).size > maxBytes) throw tooBig();
+      return text;
+    }
+    const reader = res.body.getReader();
+    const bytes = new Uint8Array(maxBytes);
+    let used = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (used + value.length > maxBytes) { // mehr als erlaubt: abbrechen, Rest nicht mehr laden
+        reader.cancel().catch(() => {});
+        throw tooBig();
+      }
+      bytes.set(value, used);
+      used += value.length;
+    }
+    return new TextDecoder().decode(bytes.subarray(0, used));
+  }
+
+  /** Abgeholte Eingangsdatei löschen – nur über ihre Datei-ID. */
+  deleteInboxFile(fileId) {
+    return this.remove(fileRef(fileId));
   }
 
   // ---------- Schnittstelle für den Sync ----------
