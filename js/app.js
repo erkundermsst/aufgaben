@@ -12,6 +12,7 @@ import {
   MAX_BYTES, safeFileName, formatSize, formatShortDate, fileKind, badgeText, guessType, cloudErrorText, processPendingDeletes,
 } from './attachments.js';
 import { parseQuery, matchTask } from './search.js';
+import { extractLinks } from './links.js';
 import {
   presetRepeat, repeatLabel, normalizeRepeat, UNIT_NAMES, WEEKDAYS,
 } from './repeat.js';
@@ -23,7 +24,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.10 · Sicherheitsprüfung';
+const APP_VERSION = '1.11 · Links in Notizen';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -496,6 +497,7 @@ function renderDetail(force = false) {
 
       <div class="card">
         <textarea class="note-input" data-field="note" rows="4" placeholder="Notiz hinzufügen" aria-label="Notiz">${esc(t.note || '')}</textarea>
+        ${noteLinksHtml(t.note)}
       </div>
     </div>
     <footer class="detail-foot">
@@ -503,11 +505,33 @@ function renderDetail(force = false) {
       <button class="icon-btn danger" data-action="delete-task" aria-label="Aufgabe löschen" title="Aufgabe löschen">${icon('trash')}</button>
     </footer>`;
   autosize(els.detail.querySelector('.title-input'));
-  for (const el of els.detail.querySelectorAll('.step-input')) autosize(el);
+  for (const el of els.detail.querySelectorAll('.step-input, .note-input')) autosize(el);
   // Breite der Fortschrittsbalken per Skript setzen (die Schutzregeln der Seite verbieten style-Attribute)
   for (const el of els.detail.querySelectorAll('.att-bar-fill[data-p]')) el.style.width = `${el.dataset.p}%`;
   if (scroll) els.detail.querySelector('.detail-scroll').scrollTop = scroll;
   prefetchLinks(t);
+}
+
+/**
+ * Links aus der Notiz als antippbare Zeilen (im Textfeld selbst lassen sie sich nicht antippen).
+ * Fett steht die Website, auf die der Link wirklich führt; geöffnet wird in einem neuen Fenster.
+ */
+function noteLinksHtml(note) {
+  const links = extractLinks(note);
+  if (!links.length) return '';
+  return `<div class="note-links" aria-label="Links in der Notiz">${links.map((l) => `
+    <a class="note-link" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer" title="${esc(l.href)}">${icon('link')}
+      <span class="nl-text"><span class="nl-host">${esc(l.host)}</span>${l.rest ? `<span class="nl-rest">${esc(l.rest)}</span>` : ''}${
+        l.withLogin ? '<span class="nl-warn">Vorsicht: Die Adresse enthält einen Anmeldenamen und führt zur fett gezeigten Seite.</span>' : ''}</span>
+    </a>`).join('')}</div>`;
+}
+
+/** Nur die Link-Zeilen unter der Notiz erneuern (auch während getippt wird, ohne das Feld zu stören). */
+function refreshNoteLinks(noteEl) {
+  const old = noteEl.parentElement?.querySelector('.note-links');
+  const html = noteLinksHtml(noteEl.value);
+  if (old) old.outerHTML = html || '';
+  else if (html) noteEl.insertAdjacentHTML('afterend', html);
 }
 
 function stepRow(s, i, all) {
@@ -1552,6 +1576,7 @@ function commitField(el) {
     store.updateTask(id, { title: value });
   } else if (field === 'note') {
     store.updateTask(id, { note: el.value });
+    refreshNoteLinks(el);
   } else if (field === 'due') {
     store.setDue(id, el.value || null);
   } else if (field === 'listId' && store.list(el.value)) {
@@ -1974,7 +1999,7 @@ document.addEventListener('input', (e) => {
   if (t.classList.contains('search-input')) { onSearchInput(t); return; }
   if (t.name === 'stepTitle') stepDraft = { taskId: els.detail.dataset.id, text: t.value };
   if (t.name === 'taskTitle') t.form.classList.toggle('has-text', !!t.value.trim());
-  if (t.classList.contains('title-input') || t.classList.contains('step-input')) autosize(t);
+  if (t.classList.contains('title-input') || t.classList.contains('step-input') || t.classList.contains('note-input')) autosize(t);
   if (t.matches('#detail textarea[data-field]')) scheduleCommit(t);
 });
 

@@ -28,6 +28,7 @@ const SHELL = [
   './js/repeat.js',
   './js/msimport.js',
   './js/badge.js',
+  './js/links.js',
   './icons/icon-192.png',
   './icons/apple-touch-icon.png',
   './icons/favicon.svg',
