@@ -24,7 +24,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.15 · Neue Aufgabe aus der Übersicht';
+const APP_VERSION = '1.15.1 · Start mit Geplant';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -2124,6 +2124,9 @@ function init() {
   applyFontSize();
   // Rückkehr von der Dropbox-Anmeldung? Dann wird der Schlüssel gerade abgeholt (Promise)
   const redirect = cloud.handleRedirect();
+  // Beim Öffnen der App gleich „Geplant“ (Wunsch des Nutzers). Wer mit einer Adresse kommt (Neuladen,
+  // Link auf eine Liste oder Aufgabe), bleibt dort.
+  if (!location.hash || location.hash === '#') history.replaceState(null, '', `${location.pathname}${location.search}${viewHref('planned')}`);
 
   store.addEventListener('change', (e) => {
     renderAll();
