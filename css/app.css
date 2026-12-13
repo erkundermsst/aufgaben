@@ -274,25 +274,32 @@ body.has-detail .detail { display: flex; border-left: 1px solid var(--border); }
 .view-sub:empty { display: none; }
 .back-btn { display: none; }
 
-.add-task {
+.add-task, .quick-add {
   display: flex; align-items: center; gap: 10px;
   margin: 10px calc(26px + var(--safe-right)) 10px 26px;
   padding: 0 6px 0 14px; min-height: 54px;
   background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow);
 }
 .add-plus { display: grid; color: var(--accent); }
-.add-task input {
+.add-task input, .quick-add input {
   flex: 1; min-width: 0; min-height: 50px;
   border: 0; outline: 0; background: transparent; font-size: 1.0625rem; font-weight: 600;
 }
 .add-task input::placeholder { color: var(--accent); opacity: 1; }
-.add-task input:focus::placeholder { color: var(--faint); }
 .add-btn {
   display: none; place-items: center;
   width: 40px; height: 40px; border-radius: 8px;
   background: var(--accent); color: var(--on-accent);
 }
-.add-task.has-text .add-btn { display: grid; }
+.add-task.has-text .add-btn, .quick-add.has-text .add-btn { display: grid; }
+/* Feld „Neue Aufgabe“ in der Übersicht: nur auf dem Handy (siehe unten), grün wie „Geplant“, wohin es einträgt.
+   .side-body ist der neu gezeichnete Teil der Übersicht; ohne eigene Box, damit die Reihenfolge unten greift. */
+.side-body { display: contents; }
+.quick-add { display: none; }
+.quick-add .add-plus { color: var(--planned); }
+.quick-add input::placeholder { color: var(--planned); opacity: 1; }
+.add-task input:focus::placeholder, .quick-add input:focus::placeholder { color: var(--faint); }
+.quick-add .add-btn { background: var(--planned); color: var(--on-planned); }
 
 .task-scroll {
   flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
@@ -630,7 +637,11 @@ dialog:has(.viewer) {
   /* Übersicht: „Suchen“ unten über der Statuszeile, mit dem Daumen gut erreichbar (Wunsch des Nutzers) */
   .sidebar .new-list { order: 4; }
   .sidebar .search-open { order: 5; margin: 8px 14px; min-height: 50px; font-size: 1rem; }
-  .sidebar .sync-status { order: 6; }
+  /* Darunter „Neue Aufgabe“: schnell etwas notieren, ohne erst „Geplant“ zu öffnen (Wunsch des Nutzers) */
+  .sidebar .quick-add { display: flex; order: 6; margin: 2px 14px 12px; }
+  .sidebar .sync-status { order: 7; }
+  /* Die Bestätigung erscheint in der Übersicht über dem Feld, damit gleich die nächste Aufgabe eingetippt werden kann */
+  body.route-home .toast { bottom: calc(116px + var(--safe-bottom)); width: max-content; }
   /* „Aufgabe hinzufügen“ unten, mit dem Daumen gut erreichbar (Wunsch des Nutzers) */
   .main .add-task { order: 2; margin-top: 6px; margin-bottom: calc(10px + var(--safe-bottom)); }
   .main .add-task ~ .task-scroll { order: 1; padding-bottom: 12px; }

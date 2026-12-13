@@ -24,7 +24,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.14 · Neue Aufgaben täglich';
+const APP_VERSION = '1.15 · Neue Aufgabe aus der Übersicht';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -152,11 +152,27 @@ function navItem(id, ic, name, extra, cls = '') {
     + `<span class="nav-name">${esc(name)}</span><span class="nav-counts">${extra}</span></a>`;
 }
 
+/** Feld „Neue Aufgabe“ unten in der Übersicht (nur Handy): legt die Aufgabe an wie in „Geplant“. */
+function quickAddHtml() {
+  return `<form class="quick-add" autocomplete="off">
+      <span class="add-plus" aria-hidden="true">${icon('plus')}</span>
+      <input name="taskTitle" type="text" placeholder="Neue Aufgabe" enterkeyhint="done" maxlength="500" aria-label="Neue Aufgabe für „Geplant“">
+      <button type="submit" class="add-btn" aria-label="Hinzufügen">${icon('check')}</button>
+    </form>`;
+}
+
 function renderSidebar() {
   const c = store.counts(today);
-  const oldNav = els.sidebar.querySelector('.nav');
+  // Das Feld „Neue Aufgabe“ entsteht nur einmal und bleibt stehen, wenn der Rest neu gezeichnet wird.
+  // Sonst wäre ein halb getippter Titel weg, sobald der Abgleich beim Öffnen der App Änderungen bringt.
+  let body = els.sidebar.querySelector('.side-body');
+  if (!body) {
+    els.sidebar.innerHTML = `<div class="side-body"></div>${quickAddHtml()}`;
+    body = els.sidebar.querySelector('.side-body');
+  }
+  const oldNav = body.querySelector('.nav');
   const scroll = oldNav ? oldNav.scrollTop : 0;
-  els.sidebar.innerHTML = `
+  body.innerHTML = `
     <header class="side-head">
       <div class="brand"><img class="brand-logo" src="icons/icon-192.png" alt=""><span>${APP_NAME}</span></div>
       <button class="icon-btn" data-action="settings" aria-label="Einstellungen" title="Einstellungen">${icon('settings')}</button>
@@ -183,7 +199,7 @@ function renderSidebar() {
     </nav>
     <button class="new-list" data-action="new-list">${icon('plus')}<span>Neue Liste</span></button>
     ${syncStatusHtml()}`;
-  const nav = els.sidebar.querySelector('.nav');
+  const nav = body.querySelector('.nav');
   if (nav) nav.scrollTop = scroll;
   applyBadge(badgeCount(c)); // Zahl auf dem App-Symbol, wo möglich
 }
@@ -1548,7 +1564,9 @@ function addTask(form) {
   const input = form.elements.taskTitle;
   const title = input.value.replace(/\s+/g, ' ').trim();
   if (!title) return;
-  const v = route.view;
+  // Feld „Neue Aufgabe“ in der Übersicht (Handy): angelegt wie in „Geplant“
+  const quick = form.classList.contains('quick-add');
+  const v = quick ? 'planned' : route.view;
   const fields = { title, listId: SMART[v] ? INBOX_ID : v };
   if (v === 'myday') fields.myDay = today;
   if (v === 'important') fields.important = true;
@@ -1561,6 +1579,12 @@ function addTask(form) {
   const id = store.createTask(fields);
   input.value = '';
   form.classList.remove('has-text');
+  if (quick) {
+    // Die Aufgabe ist in der Übersicht nicht zu sehen: Tastatur schließen, damit die Bestätigung sichtbar wird
+    input.blur();
+    toast(`„${trunc(title, 40)}“ steht jetzt in „Geplant“.`, 'Anzeigen', () => { location.hash = taskHref('planned', id); });
+    return;
+  }
   // Die neue Aufgabe zeigen (auf dem Handy steht das Eingabefeld unten, die Aufgabe oft weiter oben)
   els.main.querySelector(`.task[data-id="${CSS.escape(String(id))}"]`)?.scrollIntoView({ block: 'nearest' });
 }
@@ -2007,7 +2031,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('submit', (e) => {
-  if (e.target.classList.contains('add-task')) { e.preventDefault(); addTask(e.target); }
+  if (e.target.classList.contains('add-task') || e.target.classList.contains('quick-add')) { e.preventDefault(); addTask(e.target); }
   if (e.target.classList.contains('add-step')) { e.preventDefault(); addStep(e.target); }
 });
 
@@ -2046,7 +2070,7 @@ document.addEventListener('keydown', (e) => {
 // iPhone: Für ein Eingabefeld am unteren Rand schiebt Safari die Seite über die Tastatur. Danach bleibt sie
 // in Home-Bildschirm-Apps manchmal verschoben stehen; dann zurückschieben.
 document.addEventListener('focusout', (e) => {
-  if (!e.target.matches?.('.add-task input')) return;
+  if (!e.target.matches?.('.add-task input, .quick-add input')) return;
   setTimeout(() => {
     if (!document.activeElement?.matches?.('input, textarea, select') && (window.scrollY || document.documentElement.scrollTop)) window.scrollTo(0, 0);
   }, 60);
