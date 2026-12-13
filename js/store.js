@@ -367,6 +367,20 @@ export class Store extends EventTarget {
     return { step, index };
   }
 
+  /** Verschiebt einen Schritt an eine neue Position (0 = ganz oben). */
+  moveStep(taskId, stepId, toIndex) {
+    const t = this.task(taskId);
+    const steps = [...(t?.steps || [])];
+    const from = steps.findIndex((s) => s.id === stepId);
+    if (from < 0) return false;
+    const to = Math.min(Math.max(Math.trunc(toIndex) || 0, 0), steps.length - 1);
+    if (to === from) return false;
+    const [step] = steps.splice(from, 1);
+    steps.splice(to, 0, step);
+    this.updateTask(taskId, { steps });
+    return true;
+  }
+
   /** Setzt einen entfernten Schritt wieder an seine alte Stelle. */
   insertStep(taskId, step, index) {
     const t = this.task(taskId);

@@ -23,7 +23,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.6.2 · Löschen mit Sicherheitsabfrage';
+const APP_VERSION = '1.7 · Schritte verschieben';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -392,9 +392,10 @@ function renderDetail(force = false) {
     els.detail.dataset.id = '';
     return;
   }
-  // Nicht neu zeichnen, während in Titel, Notiz oder einem Schritt getippt wird
+  // Nicht neu zeichnen, während in Titel, Notiz oder einem Schritt getippt oder ein Schritt gezogen wird
   const active = document.activeElement;
   const sameTask = els.detail.dataset.id === t.id;
+  if (!force && sameTask && stepDrag) { detailStale = true; return; }
   if (!force && sameTask && els.detail.contains(active) && active.matches('textarea, input[type="text"]')) {
     detailStale = true;
     return;
@@ -472,11 +473,16 @@ function renderDetail(force = false) {
   prefetchLinks(t);
 }
 
-function stepRow(s) {
+function stepRow(s, i, all) {
+  // Griff zum Verschieben erst ab zwei Schritten
+  const grip = all?.length > 1
+    ? `<button type="button" class="icon-btn step-grip" aria-label="Schritt „${esc(s.title)}“ verschieben (ziehen oder Pfeiltasten)" title="Ziehen zum Verschieben">${icon('grip')}</button>`
+    : '';
   return `<li class="step${s.done ? ' done' : ''}" data-step="${esc(s.id)}">
           <button class="check" data-action="toggle-step" aria-label="${s.done ? 'Schritt als nicht erledigt markieren' : 'Schritt als erledigt markieren'}" aria-pressed="${s.done}">${icon('check')}</button>
           <textarea class="step-input" rows="1" maxlength="500" enterkeyhint="done" aria-label="Schritt">${esc(s.title)}</textarea>
           <button class="icon-btn step-del" data-action="delete-step" aria-label="Schritt „${esc(s.title)}“ löschen" title="Schritt löschen">${icon('close')}</button>
+          ${grip}
         </li>`;
 }
 
@@ -711,10 +717,118 @@ function toggleStep(taskId, stepId) {
   if (s) store.updateStep(taskId, stepId, { done: !s.done });
 }
 
-function deleteStep(taskId, stepId) {
-  const removed = store.removeStep(taskId, stepId);
-  if (!removed) return;
-  toast(`Schritt „${trunc(removed.step.title, 40)}“ gelöscht`, 'Rückgängig', () => store.insertStep(taskId, removed.step, removed.index));
+/** Schritt löschen mit Sicherheitsabfrage (auf Wunsch statt „Rückgängig“, wie bei Aufgaben). */
+async function deleteStep(taskId, stepId) {
+  const s = stepOf(taskId, stepId);
+  if (!s) return;
+  const ok = await confirmDialog({
+    title: `Schritt „${trunc(s.title, 60)}“ wird endgültig gelöscht.`,
+    ok: 'Schritt löschen',
+    danger: true,
+  });
+  if (ok) store.removeStep(taskId, stepId);
+}
+
+// ---------- Schritte verschieben ----------
+// Am Griff (drei Striche) mit Finger oder Maus ziehen. Die anderen Schritte rücken dabei zur Seite;
+// gespeichert wird erst beim Loslassen. Am PC geht auch: Griff mit Tab ansteuern, dann Pfeil hoch/runter.
+
+let stepDrag = null;
+
+function startStepDrag(e, grip) {
+  if (e.button > 0 || stepDrag) return; // nur linke Maustaste bzw. ein Finger
+  const stepId = grip.closest('[data-step]')?.dataset.step;
+  const taskId = els.detail.dataset.id;
+  e.preventDefault();
+  // Ein offenes Textfeld erst verlassen (speichert es). Das kann die Details neu zeichnen, deshalb danach neu suchen.
+  const typing = document.activeElement;
+  if (els.detail.contains(typing) && typing.matches('textarea, input[type="text"]')) typing.blur();
+  const ul = els.detail.querySelector('.steps');
+  const rows = ul ? [...ul.children] : [];
+  const from = rows.findIndex((r) => r.dataset.step === stepId);
+  if (from < 0) return;
+  const handle = rows[from].querySelector('.step-grip');
+  try { handle.setPointerCapture(e.pointerId); } catch { /* ältere Browser: Ereignisse kommen trotzdem am Dokument an */ }
+  const scroller = els.detail.querySelector('.detail-scroll');
+  stepDrag = {
+    taskId, stepId, rows, from, to: from, pointerId: e.pointerId, scroller,
+    startY: e.clientY, y: e.clientY, startScroll: scroller.scrollTop,
+    tops: rows.map((r) => r.offsetTop), heights: rows.map((r) => r.offsetHeight),
+  };
+  ul.classList.add('sorting');
+  rows[from].classList.add('dragging');
+  document.body.classList.add('step-dragging');
+  stepDrag.raf = requestAnimationFrame(stepDragTick);
+}
+
+/** Gezogenen Schritt dem Finger folgen lassen und die anderen zur Seite rücken. */
+function layoutStepDrag() {
+  const d = stepDrag;
+  const last = d.rows.length - 1;
+  const dy = d.y - d.startY + (d.scroller.scrollTop - d.startScroll);
+  const min = d.tops[0] - d.tops[d.from];
+  const max = d.tops[last] + d.heights[last] - d.tops[d.from] - d.heights[d.from];
+  const off = Math.min(Math.max(dy, min), max);
+  const center = d.tops[d.from] + d.heights[d.from] / 2 + off;
+  let to = d.from;
+  for (let j = d.from + 1; j <= last; j++) if (center > d.tops[j] + d.heights[j] / 2) to = j;
+  for (let j = d.from - 1; j >= 0; j--) if (center < d.tops[j] + d.heights[j] / 2) to = j;
+  d.to = to;
+  const h = d.heights[d.from];
+  d.rows.forEach((r, j) => {
+    const shift = j === d.from ? off : j > d.from && j <= to ? -h : j < d.from && j >= to ? h : 0;
+    r.style.transform = shift ? `translateY(${shift}px)` : '';
+  });
+}
+
+/** Am oberen oder unteren Rand mitscrollen, solange gezogen wird. */
+function stepDragTick() {
+  const d = stepDrag;
+  if (!d) return;
+  const box = d.scroller.getBoundingClientRect();
+  const edge = 56;
+  let v = 0;
+  if (d.y < box.top + edge) v = -Math.min(14, Math.ceil((box.top + edge - d.y) / 4));
+  else if (d.y > box.bottom - edge) v = Math.min(14, Math.ceil((d.y - box.bottom + edge) / 4));
+  if (v) {
+    const before = d.scroller.scrollTop;
+    d.scroller.scrollTop += v;
+    if (d.scroller.scrollTop !== before) layoutStepDrag();
+  }
+  d.raf = requestAnimationFrame(stepDragTick);
+}
+
+function endStepDrag(e, cancel = false) {
+  const d = stepDrag;
+  if (!d || (e && e.pointerId !== d.pointerId)) return;
+  cancelAnimationFrame(d.raf);
+  stepDrag = null;
+  document.body.classList.remove('step-dragging');
+  d.rows.forEach((r) => { r.style.transform = ''; r.classList.remove('dragging'); });
+  d.rows[0]?.parentElement?.classList.remove('sorting');
+  const moved = !cancel && d.to !== d.from && store.moveStep(d.taskId, d.stepId, d.to);
+  if (!moved && detailStale) renderDetail();
+}
+
+document.addEventListener('pointerdown', (e) => {
+  const grip = e.target.closest?.('.step-grip');
+  if (grip && els.detail.contains(grip)) startStepDrag(e, grip);
+});
+document.addEventListener('pointermove', (e) => {
+  if (!stepDrag || e.pointerId !== stepDrag.pointerId) return;
+  stepDrag.y = e.clientY;
+  layoutStepDrag();
+});
+document.addEventListener('pointerup', (e) => endStepDrag(e));
+document.addEventListener('pointercancel', (e) => endStepDrag(e, true));
+
+/** Pfeil hoch/runter auf dem Griff: Schritt um eins verschieben, Griff behält den Fokus. */
+function moveStepByKey(grip, delta) {
+  const taskId = els.detail.dataset.id;
+  const stepId = grip.closest('[data-step]')?.dataset.step;
+  const index = store.task(taskId)?.steps?.findIndex((s) => s.id === stepId) ?? -1;
+  if (index < 0 || !store.moveStep(taskId, stepId, index + delta)) return;
+  els.detail.querySelector(`[data-step="${CSS.escape(stepId)}"] .step-grip`)?.focus();
 }
 
 // ---------- Suche ----------
@@ -1767,6 +1881,12 @@ document.addEventListener('change', (e) => {
 
 document.addEventListener('keydown', (e) => {
   const t = e.target;
+  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && t.classList?.contains('step-grip')) {
+    e.preventDefault();
+    moveStepByKey(t, e.key === 'ArrowUp' ? -1 : 1);
+    return;
+  }
+  if (e.key === 'Escape' && stepDrag) { endStepDrag(null, true); return; }
   if (e.key === 'Enter' && (t.classList?.contains('title-input') || t.classList?.contains('step-input'))) { e.preventDefault(); t.blur(); return; }
   if (e.key === 'Enter' && t.classList?.contains('search-input')) { t.blur(); return; } // Tastatur schließen, Treffer stehen schon da
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && !els.dialog.open) { e.preventDefault(); openSearch(); return; }

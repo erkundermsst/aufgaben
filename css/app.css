@@ -321,7 +321,7 @@ body.has-detail .detail { display: flex; border-left: 1px solid var(--border); }
   display: flex; flex-direction: column; justify-content: center; gap: 2px;
   padding: 8px 4px;
 }
-.task-title { overflow-wrap: anywhere; font-size: 1.0625rem; font-weight: 600; }
+.task-title { overflow-wrap: anywhere; -webkit-hyphens: auto; hyphens: auto; font-size: 1.0625rem; font-weight: 600; }
 .task.done .task-title { text-decoration: line-through; color: var(--muted); }
 .task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; font-size: 0.875rem; font-weight: 600; color: var(--muted); }
 .task-meta > span { display: inline-flex; align-items: center; gap: 4px; }
@@ -444,11 +444,26 @@ body.has-detail .detail { display: flex; border-left: 1px solid var(--border); }
 .step-input {
   display: block; padding: 12px 4px; line-height: 1.35;
   resize: none; overflow: hidden;
+  -webkit-hyphens: auto; hyphens: auto; /* lange Wörter mit Trennstrich umbrechen (Seite ist lang="de") */
 }
 .step .step-del { margin-top: 1px; }
 .step.done .step-input { text-decoration: line-through; color: var(--muted); }
 .step-del { color: var(--faint); }
 .step-del .ic { width: 18px; height: 18px; }
+/* Griff zum Verschieben: Ziehen darf die Seite nicht scrollen und kein iPhone-Menü öffnen */
+.step-grip {
+  margin-top: 1px; color: var(--faint); cursor: grab;
+  touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.step-grip .ic { width: 20px; height: 20px; }
+.steps.sorting { -webkit-user-select: none; user-select: none; }
+.steps.sorting .step { transition: transform .15s ease; }
+.steps.sorting .step.dragging {
+  position: relative; z-index: 2; transition: none;
+  background: var(--surface); border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, .22);
+}
+.steps.sorting .step.dragging .step-grip { color: var(--accent); }
+body.step-dragging, body.step-dragging * { cursor: grabbing !important; }
 .add-step { color: var(--accent); }
 .add-step-plus { width: 44px; display: grid; place-items: center; }
 .add-step-plus .ic { width: 19px; height: 19px; }
