@@ -23,7 +23,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.8.1 · Abgeschlossen';
+const APP_VERSION = '1.8.2 · Offline-Anzeige';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -184,7 +184,9 @@ function syncText() {
   const s = sync.status;
   if (!cloud.isConnected()) return cloud.isConfigured() ? `Nur auf diesem Gerät · mit ${cloud.label} verbinden` : 'Nur auf diesem Gerät gespeichert';
   switch (s.state) {
-    case 'syncing': return s.at ? `Synchronisiert · ${formatSyncTime(s.at)}` : 'Synchronisiere …';
+    case 'syncing':
+      if (s.slow) return `Verbinde mit ${cloud.label} …`; // dauert länger: alten Stand nicht als aktuell zeigen
+      return s.at ? `Synchronisiert · ${formatSyncTime(s.at)}` : 'Synchronisiere …';
     case 'ok': return `Synchronisiert · ${formatSyncTime(s.at)}`;
     case 'offline': return 'Offline · Änderungen werden nachgeholt';
     case 'auth': return `${cloud.label}-Anmeldung ungültig · neu verbinden`;
@@ -2001,6 +2003,7 @@ function init() {
     sync.sync('visible');
   });
   window.addEventListener('online', () => sync.sync('online'));
+  window.addEventListener('offline', () => sync.markOffline());
   setInterval(() => {
     checkDay();
     if (document.visibilityState === 'visible') sync.sync('poll');

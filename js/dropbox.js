@@ -77,6 +77,21 @@ async function errorOf(res) {
 }
 
 /** Hochladen mit Fortschrittsanzeige (fetch kann das nicht). */
+/**
+ * fetch mit Zeitlimit bis zur Antwort. Ohne Limit bliebe die App bei stummem Netz (Funkloch) ewig beim
+ * Abgleich hängen, und „Offline“ erschiene nie. ms = 0: ohne Limit (große Uploads).
+ */
+async function fetchTimed(url, init, ms) {
+  if (!ms) return fetch(url, init);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function xhrSend(url, headers, body, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -104,6 +119,7 @@ export class Dropbox {
   constructor(config) {
     this.label = 'Dropbox';
     this.clientId = String(config.dropboxAppKey || '').trim();
+    this.timeoutMs = Number(config.requestTimeoutMs) || 20000; // so lange auf eine Antwort von Dropbox warten
     const base = String(config.dropboxFolder || '').replace(/^\/+|\/+$/g, '');
     this.folder = base ? `/${base}` : '';
     this.file = `${this.folder}/tasks.json`;
@@ -213,7 +229,7 @@ export class Dropbox {
   async tokenRequest(body) {
     let res;
     try {
-      res = await fetch(`${API}/oauth2/token`, { method: 'POST', body, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+      res = await fetchTimed(`${API}/oauth2/token`, { method: 'POST', body, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' }, this.timeoutMs);
     } catch {
       throw new NetworkError('Dropbox ist nicht erreichbar (offline?)');
     }
@@ -282,13 +298,15 @@ export class Dropbox {
   /** Anfrage mit Zugangsschlüssel; ist er abgelaufen, wird er erneuert und die Anfrage wiederholt. */
   async fetchApi(url, init = {}, attempt = 0) {
     const token = await this.accessToken();
+    // Zeitlimit für Abfragen, Downloads und kleine Uploads (tasks.json); große Anhänge dürfen länger dauern
+    const big = typeof Blob !== 'undefined' && init.body instanceof Blob && init.body.size > 1_000_000;
     let res;
     try {
-      res = await fetch(url, {
+      res = await fetchTimed(url, {
         ...init,
         headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` },
         cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
-      });
+      }, big ? 0 : this.timeoutMs);
     } catch {
       throw new NetworkError('Dropbox ist nicht erreichbar (offline?)');
     }

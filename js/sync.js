@@ -18,11 +18,12 @@ export class SyncEngine extends EventTarget {
    * @param remote Objekt mit isConnected(), stat() -> {exists, version}, read() -> Text,
    *               write(Text, erwartete Version) -> version (Fehler mit isConflict bei Konflikt)
    */
-  constructor(store, remote, { debounceMs = 800 } = {}) {
+  constructor(store, remote, { debounceMs = 800, slowMs = 4000 } = {}) {
     super();
     this.store = store;
     this.remote = remote;
     this.debounceMs = debounceMs;
+    this.slowMs = slowMs; // ab dann gilt der Abgleich als „dauert länger“ (Anzeige „Verbinde …“)
     this.running = null;
     this.again = false;
     this.timer = null;
@@ -55,6 +56,8 @@ export class SyncEngine extends EventTarget {
 
   async run() {
     let rounds = 0;
+    // Dauert der Abgleich länger, soll die Anzeige nicht den alten Stand („Synchronisiert · …“) zeigen
+    const slowTimer = setTimeout(() => { if (this.status.state === 'syncing') this.setStatus({ slow: true }); }, this.slowMs);
     try {
       do {
         this.again = false;
@@ -62,12 +65,19 @@ export class SyncEngine extends EventTarget {
         await this.once();
         rounds++;
       } while ((this.again || this.store.meta.dirty) && rounds < 4);
-      this.setStatus({ state: 'ok', at: this.store.meta.lastSync, message: '' });
+      this.setStatus({ state: 'ok', at: this.store.meta.lastSync, message: '', slow: false });
     } catch (e) {
       const state = e.name === 'NetworkError' ? 'offline' : e.isAuth ? 'auth' : 'error';
-      this.setStatus({ state, message: e.message || String(e) });
+      this.setStatus({ state, message: e.message || String(e), slow: false });
       if (state === 'error') console.error('Sync-Fehler', e);
+    } finally {
+      clearTimeout(slowTimer);
     }
+  }
+
+  /** Das Gerät meldet „keine Verbindung“: sofort anzeigen, nicht erst auf das Zeitlimit warten. */
+  markOffline() {
+    if (this.remote.isConnected()) this.setStatus({ state: 'offline', message: 'Keine Verbindung', slow: false });
   }
 
   async once() {
