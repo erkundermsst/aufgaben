@@ -23,7 +23,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.8 · Unverplant, Alle, Erledigt';
+const APP_VERSION = '1.8.1 · Abgeschlossen';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -32,7 +32,7 @@ const SMART = {
   planned: { name: 'Geplant', icon: 'calendar' },
   unplanned: { name: 'Unverplant', icon: 'calendarOff' }, // offene Aufgaben ohne Fälligkeitsdatum
   all: { name: 'Alle', icon: 'all' }, // alle offenen Aufgaben, nach Listen geordnet
-  completed: { name: 'Erledigt', icon: 'checkCircle' }, // alle erledigten Aufgaben
+  completed: { name: 'Abgeschlossen', icon: 'checkCircle' }, // alle erledigten Aufgaben (Name wie bei Microsoft To Do)
 };
 const SEARCH = 'search';
 /** iPhone/iPad: Anhänge in der App anzeigen. Dropbox-Links bleiben dort im eingebetteten Browserfenster hängen. */
@@ -166,7 +166,7 @@ function renderSidebar() {
       ${navItem('planned', 'calendar', 'Geplant', pills(c.overdue, c.today) + count(c.planned), 'smart-planned')}
       ${navItem('unplanned', 'calendarOff', 'Unverplant', count(c.unplanned), 'smart-unplanned')}
       ${navItem('all', 'all', 'Alle', count(c.all), 'smart-all')}
-      ${navItem('completed', 'checkCircle', 'Erledigt', count(c.completed), 'smart-completed')}
+      ${navItem('completed', 'checkCircle', 'Abgeschlossen', '', 'smart-completed')}
       <div class="nav-sep" role="separator"></div>
       ${store.lists().map((l) => {
         const lc = c.lists[l.id];
@@ -402,7 +402,7 @@ function emptyState(v, doneCount) {
     planned: ['calendar', 'Nichts geplant', 'Aufgaben mit Fälligkeitsdatum erscheinen hier, sortiert nach Datum.'],
     unplanned: ['calendarOff', 'Alles verplant', 'Hier erscheinen offene Aufgaben ohne Fälligkeitsdatum.'],
     all: ['all', doneCount ? 'Alles erledigt!' : 'Keine offenen Aufgaben', 'Hier erscheinen alle offenen Aufgaben aus allen Listen.'],
-    completed: ['checkCircle', 'Noch nichts erledigt', 'Abgehakte Aufgaben aus allen Listen erscheinen hier, die zuletzt erledigten oben.'],
+    completed: ['checkCircle', 'Noch nichts abgeschlossen', 'Abgehakte Aufgaben aus allen Listen erscheinen hier, die zuletzt erledigten oben.'],
   };
   const [ic, title, text] = texts[v] ?? (doneCount
     ? ['check', 'Alles erledigt!', 'In dieser Liste ist nichts mehr offen.']
