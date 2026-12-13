@@ -604,6 +604,10 @@ dialog:has(.viewer) {
   .view-title { font-size: 1.5rem; }
   .add-task { margin-left: 12px; margin-right: calc(12px + var(--safe-right)); }
   .task-scroll { padding-left: 12px; padding-right: calc(12px + var(--safe-right)); }
+  /* „Aufgabe hinzufügen“ unten, mit dem Daumen gut erreichbar (Wunsch des Nutzers) */
+  .main .add-task { order: 2; margin-top: 6px; margin-bottom: calc(10px + var(--safe-bottom)); }
+  .main .add-task ~ .task-scroll { order: 1; padding-bottom: 12px; }
+  .main .select-bar { order: 3; }
   .search-head { padding-right: calc(12px + var(--safe-right)); }
   .detail .close-btn { display: none; }
   .summary { padding-top: 4px; }

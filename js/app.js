@@ -23,7 +23,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.7 · Schritte verschieben';
+const APP_VERSION = '1.7.1 · Eingabe unten';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -380,7 +380,7 @@ function emptyState(v, doneCount) {
   };
   const [ic, title, text] = texts[v] ?? (doneCount
     ? ['check', 'Alles erledigt!', 'In dieser Liste ist nichts mehr offen.']
-    : ['list', 'Noch keine Aufgaben', 'Oben eintippen und mit der Eingabetaste hinzufügen.']);
+    : ['list', 'Noch keine Aufgaben', 'Bei „Aufgabe hinzufügen“ eintippen und mit der Eingabetaste hinzufügen.']);
   return `<div class="empty">${icon(ic)}<p class="empty-title">${title}</p><p>${text}</p></div>`;
 }
 
@@ -769,10 +769,14 @@ function layoutStepDrag() {
   const min = d.tops[0] - d.tops[d.from];
   const max = d.tops[last] + d.heights[last] - d.tops[d.from] - d.heights[d.from];
   const off = Math.min(Math.max(dy, min), max);
-  const center = d.tops[d.from] + d.heights[d.from] / 2 + off;
+  // Platz tauschen, sobald die Unterkante (beim Ziehen nach unten) bzw. die Oberkante (nach oben) die Mitte
+  // des Nachbarn überschreitet. (Mit der Mitte des gezogenen Schritts ging es bei gleich hohen Schritten
+  // nie ganz nach oben oder unten – bei zwei Schritten also gar nicht.)
+  const top = d.tops[d.from] + off;
+  const bottom = top + d.heights[d.from];
   let to = d.from;
-  for (let j = d.from + 1; j <= last; j++) if (center > d.tops[j] + d.heights[j] / 2) to = j;
-  for (let j = d.from - 1; j >= 0; j--) if (center < d.tops[j] + d.heights[j] / 2) to = j;
+  for (let j = d.from + 1; j <= last; j++) if (bottom > d.tops[j] + d.heights[j] / 2) to = j;
+  for (let j = d.from - 1; j >= 0; j--) if (top < d.tops[j] + d.heights[j] / 2) to = j;
   d.to = to;
   const h = d.heights[d.from];
   d.rows.forEach((r, j) => {
@@ -1477,9 +1481,11 @@ function addTask(form) {
   if (v === 'myday') fields.myDay = today;
   if (v === 'important') fields.important = true;
   if (v === 'planned') fields.due = today;
-  store.createTask(fields);
+  const id = store.createTask(fields);
   input.value = '';
   form.classList.remove('has-text');
+  // Die neue Aufgabe zeigen (auf dem Handy steht das Eingabefeld unten, die Aufgabe oft weiter oben)
+  els.main.querySelector(`.task[data-id="${CSS.escape(String(id))}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
 const commitTimers = new Map();
@@ -1893,6 +1899,15 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && t.classList?.contains('search-input') && t.value) { t.value = ''; onSearchInput(t); e.preventDefault(); return; }
   if (e.key === 'Escape' && selecting && !els.dialog.open) { exitSelect(); return; }
   if (e.key === 'Escape' && route.task && !els.dialog.open) goBack(viewHref(route.view));
+});
+
+// iPhone: Für ein Eingabefeld am unteren Rand schiebt Safari die Seite über die Tastatur. Danach bleibt sie
+// in Home-Bildschirm-Apps manchmal verschoben stehen; dann zurückschieben.
+document.addEventListener('focusout', (e) => {
+  if (!e.target.matches?.('.add-task input')) return;
+  setTimeout(() => {
+    if (!document.activeElement?.matches?.('input, textarea, select') && (window.scrollY || document.documentElement.scrollTop)) window.scrollTo(0, 0);
+  }, 60);
 });
 
 els.detail.addEventListener('focusout', (e) => {
