@@ -23,13 +23,16 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.7.1 · Eingabe unten';
+const APP_VERSION = '1.8 · Unverplant, Alle, Erledigt';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
   myday: { name: 'Mein Tag', icon: 'sun' },
   important: { name: 'Wichtig', icon: 'star' },
   planned: { name: 'Geplant', icon: 'calendar' },
+  unplanned: { name: 'Unverplant', icon: 'calendarOff' }, // offene Aufgaben ohne Fälligkeitsdatum
+  all: { name: 'Alle', icon: 'all' }, // alle offenen Aufgaben, nach Listen geordnet
+  completed: { name: 'Erledigt', icon: 'checkCircle' }, // alle erledigten Aufgaben
 };
 const SEARCH = 'search';
 /** iPhone/iPad: Anhänge in der App anzeigen. Dropbox-Links bleiben dort im eingebetteten Browserfenster hängen. */
@@ -161,6 +164,9 @@ function renderSidebar() {
       ${navItem('myday', 'sun', 'Mein Tag', count(c.myday), 'smart-myday')}
       ${navItem('important', 'star', 'Wichtig', count(c.important), 'smart-important')}
       ${navItem('planned', 'calendar', 'Geplant', pills(c.overdue, c.today) + count(c.planned), 'smart-planned')}
+      ${navItem('unplanned', 'calendarOff', 'Unverplant', count(c.unplanned), 'smart-unplanned')}
+      ${navItem('all', 'all', 'Alle', count(c.all), 'smart-all')}
+      ${navItem('completed', 'checkCircle', 'Erledigt', count(c.completed), 'smart-completed')}
       <div class="nav-sep" role="separator"></div>
       ${store.lists().map((l) => {
         const lc = c.lists[l.id];
@@ -224,11 +230,11 @@ function renderMainSkeleton() {
       <button class="icon-btn head-menu" data-action="view-menu" aria-label="Optionen für diese Liste" title="Optionen">${icon('more')}</button>
       <button class="sel-cancel" data-action="sel-cancel">Fertig</button>
     </header>
-    <form class="add-task" autocomplete="off">
+    ${v === 'completed' ? '' : `<form class="add-task" autocomplete="off">
       <span class="add-plus" aria-hidden="true">${icon('plus')}</span>
       <input name="taskTitle" type="text" placeholder="Aufgabe hinzufügen" enterkeyhint="done" maxlength="500" aria-label="Neue Aufgabe">
       <button type="submit" class="add-btn" aria-label="Hinzufügen">${icon('check')}</button>
-    </form>
+    </form>`}
     <div class="task-scroll"></div>
     <div class="select-bar" hidden>
       <div class="select-count" role="status" aria-live="polite"></div>
@@ -258,6 +264,9 @@ function tasksForView(v) {
   if (v === 'myday') return all.filter((t) => t.myDay === today);
   if (v === 'important') return all.filter((t) => t.important);
   if (v === 'planned') return all.filter((t) => t.due);
+  if (v === 'unplanned') return all.filter((t) => !t.due);
+  if (v === 'all') return all;
+  if (v === 'completed') return all.filter((t) => t.done);
   return all.filter((t) => store.listIdOf(t) === v);
 }
 
@@ -289,12 +298,26 @@ function renderTaskList() {
       html += `<h2 class="group-title g-${key}">${title} <span class="group-count">${items.length}</span></h2>`
         + `<ul class="tasks">${items.map((t) => taskRow(t, showList)).join('')}</ul>`;
     }
+  } else if (v === 'all') {
+    // nach Listen geordnet, in der Reihenfolge der Seitenleiste
+    for (const l of store.lists()) {
+      const items = open.filter((t) => store.listIdOf(t) === l.id).sort(byCreatedDesc);
+      if (!items.length) continue;
+      html += `<h2 class="group-title g-list">${esc(l.name)} <span class="group-count">${items.length}</span></h2>`
+        + `<ul class="tasks">${items.map((t) => taskRow(t, false)).join('')}</ul>`;
+    }
+  } else if (v === 'completed') {
+    if (done.length) html += `<ul class="tasks done-list">${done.map((t) => taskRow(t, true)).join('')}</ul>`;
   } else if (open.length) {
     html += `<ul class="tasks">${open.sort(byCreatedDesc).map((t) => taskRow(t, showList)).join('')}</ul>`;
   }
 
-  if (!open.length) html += emptyState(v, done.length);
-  html += doneSection(v, done.length, () => done.map((t) => taskRow(t, showList)).join(''));
+  if (v === 'completed') {
+    if (!done.length) html += emptyState(v, 0);
+  } else {
+    if (!open.length) html += emptyState(v, done.length);
+    html += doneSection(v, done.length, () => done.map((t) => taskRow(t, showList)).join(''));
+  }
   setListHtml(box, html);
   renderSelectBar();
 }
@@ -377,6 +400,9 @@ function emptyState(v, doneCount) {
     myday: ['sun', 'Was steht heute an?', 'Tragen Sie hier Aufgaben für heute ein oder wählen Sie in einer Aufgabe „Zu Mein Tag hinzufügen“.'],
     important: ['star', 'Noch nichts als wichtig markiert', 'Tippen Sie bei einer Aufgabe auf den Stern, dann erscheint sie hier.'],
     planned: ['calendar', 'Nichts geplant', 'Aufgaben mit Fälligkeitsdatum erscheinen hier, sortiert nach Datum.'],
+    unplanned: ['calendarOff', 'Alles verplant', 'Hier erscheinen offene Aufgaben ohne Fälligkeitsdatum.'],
+    all: ['all', doneCount ? 'Alles erledigt!' : 'Keine offenen Aufgaben', 'Hier erscheinen alle offenen Aufgaben aus allen Listen.'],
+    completed: ['checkCircle', 'Noch nichts erledigt', 'Abgehakte Aufgaben aus allen Listen erscheinen hier, die zuletzt erledigten oben.'],
   };
   const [ic, title, text] = texts[v] ?? (doneCount
     ? ['check', 'Alles erledigt!', 'In dieser Liste ist nichts mehr offen.']
@@ -1298,10 +1324,8 @@ async function viewMenu() {
   const v = route.view;
   const isList = !SMART[v];
   const showing = !!ui.showDone[v];
-  const items = [
-    { value: 'select', label: 'Aufgaben auswählen', icon: 'select' },
-    { value: 'done', label: showing ? 'Erledigte Aufgaben ausblenden' : 'Erledigte Aufgaben anzeigen', icon: 'eye' },
-  ];
+  const items = [{ value: 'select', label: 'Aufgaben auswählen', icon: 'select' }];
+  if (v !== 'completed') items.push({ value: 'done', label: showing ? 'Erledigte Aufgaben ausblenden' : 'Erledigte Aufgaben anzeigen', icon: 'eye' });
   if (isList) items.push({ value: 'rename', label: 'Liste umbenennen', icon: 'edit' });
   if (isList && v !== INBOX_ID) items.push({ value: 'delete', label: 'Liste löschen', icon: 'trash', danger: true });
 

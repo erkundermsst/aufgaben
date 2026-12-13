@@ -251,6 +251,15 @@ body.has-detail .detail { display: flex; border-left: 1px solid var(--border); }
   .view-important .view-title .ic { color: #ff8a93; }
 }
 /* Ansicht „Geplant“: eigenes Grün (Titel, Symbol, Eingabefeld, Auswahl) */
+.smart-unplanned .ic, .view-unplanned .view-title .ic { color: #8a6d3b; }
+.smart-completed .ic, .view-completed .view-title .ic { color: #13795b; }
+@media (prefers-color-scheme: dark) {
+  .smart-unplanned .ic, .view-unplanned .view-title .ic { color: #d7b46a; }
+  .smart-completed .ic, .view-completed .view-title .ic { color: #5cc99a; }
+}
+.view-unplanned .view-title, .view-all .view-title, .view-completed .view-title { color: var(--text); }
+.view-all .view-title .ic { color: var(--accent); }
+.group-title.g-list { color: var(--text); }
 .smart-planned .ic { color: var(--planned); }
 .nav-item.smart-planned.active { background: var(--planned-weak); }
 .view-planned .view-title { color: var(--planned); }

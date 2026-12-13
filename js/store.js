@@ -137,12 +137,14 @@ export class Store extends EventTarget {
   }
 
   counts(today) {
-    const c = { lists: {}, myday: 0, important: 0, planned: 0, today: 0, overdue: 0 };
+    const c = { lists: {}, myday: 0, important: 0, planned: 0, unplanned: 0, all: 0, completed: 0, today: 0, overdue: 0 };
     for (const l of this.lists()) c.lists[l.id] = { open: 0, today: 0, overdue: 0 };
     for (const t of this.tasks()) {
-      if (t.done) continue;
+      if (t.done) { c.completed++; continue; }
       const lc = c.lists[this.listIdOf(t)];
       lc.open++;
+      c.all++;
+      if (!t.due) c.unplanned++;
       const ds = dueState(t, today);
       if (ds === 'overdue') { lc.overdue++; c.overdue++; }
       if (ds === 'today') { lc.today++; c.today++; }
