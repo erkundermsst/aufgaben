@@ -24,7 +24,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.13 · Geplant täglich';
+const APP_VERSION = '1.14 · Neue Aufgaben täglich';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -78,6 +78,8 @@ function saveUi() {
   try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch { /* egal */ }
 }
 const fontSize = () => (FONT_SIZES[ui.fontSize] ? ui.fontSize : DEFAULT_FONT_SIZE);
+/** Neue Aufgaben gleich „heute fällig, täglich“ (Standard: ja; pro Gerät abschaltbar). */
+const newTaskDaily = () => ui.newTaskDaily !== false;
 /** Schriftgröße gilt pro Gerät (z. B. am iPhone größer als am PC). */
 function applyFontSize() {
   document.documentElement.dataset.fs = fontSize();
@@ -1550,12 +1552,12 @@ function addTask(form) {
   const fields = { title, listId: SMART[v] ? INBOX_ID : v };
   if (v === 'myday') fields.myDay = today;
   if (v === 'important') fields.important = true;
-  if (v === 'planned') {
-    // In „Geplant“: heute fällig und gleich täglich wiederholend (Wunsch des Nutzers), damit ein
-    // versehentliches Abhaken die Aufgabe nicht verschwinden lässt. Ändern über „Wiederholen“.
-    fields.due = today;
-    fields.repeat = presetRepeat('daily', today);
-  }
+  // Standard (Wunsch des Nutzers): heute fällig und gleich täglich wiederholend, damit ein versehentliches
+  // Abhaken die Aufgabe nicht verschwinden lässt. Abschaltbar in den Einstellungen; ändern über „Wiederholen“.
+  // Ausnahme „Unverplant“: Mit Datum wäre die Aufgabe dort sofort wieder weg.
+  const daily = newTaskDaily() && v !== 'unplanned';
+  if (daily || v === 'planned') fields.due = today;
+  if (daily) fields.repeat = presetRepeat('daily', today);
   const id = store.createTask(fields);
   input.value = '';
   form.classList.remove('has-text');
@@ -1713,6 +1715,15 @@ function settingsHtml() {
         ${Object.entries(FONT_SIZES).map(([k, label]) => `<button type="button" class="seg-btn seg-${k}${fontSize() === k ? ' on' : ''}" role="radio" aria-checked="${fontSize() === k}" data-action="font-size" data-size="${k}">${label}</button>`).join('')}
       </div>
       <p class="small">Gilt nur für dieses Gerät.</p>
+    </section>
+
+    <section class="set-sec">
+      <h3>${icon('repeat')}Neue Aufgaben</h3>
+      <div class="seg seg-2" role="radiogroup" aria-label="Neue Aufgaben">
+        <button type="button" class="seg-btn${newTaskDaily() ? ' on' : ''}" role="radio" aria-checked="${newTaskDaily()}" data-action="new-daily" data-on="1">Täglich ab heute</button>
+        <button type="button" class="seg-btn${newTaskDaily() ? '' : ' on'}" role="radio" aria-checked="${!newTaskDaily()}" data-action="new-daily" data-on="0">Ohne Wiederholung</button>
+      </div>
+      <p class="small">„Täglich ab heute“: Jede neue Aufgabe ist heute fällig und wiederholt sich täglich – versehentliches Abhaken lässt sie nicht verschwinden. Ausnahme „Unverplant“: Dort entsteht sie ohne Datum. Gilt nur für dieses Gerät.</p>
     </section>
     ${badgeSettingsHtml()}
 
@@ -1970,6 +1981,7 @@ document.addEventListener('click', (e) => {
       renderDetail(true); // Höhe von Titel und Schritten neu berechnen
       break;
     }
+    case 'new-daily': ui.newTaskDaily = el.dataset.on === '1'; saveUi(); rerenderSettings(); break;
     case 'toggle-show-done': ui.showDone[route.view] = !ui.showDone[route.view]; saveUi(); renderTaskList(); break;
     case 'back-home': goBack('#/'); break;
     case 'close-detail': goBack(viewHref(route.view)); break;

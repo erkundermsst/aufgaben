@@ -737,6 +737,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .4); }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; border-radius: 10px; background: var(--surface-2); }
 .seg-btn { min-height: 44px; padding: 0 4px; border-radius: 7px; font-weight: 600; color: var(--muted); white-space: nowrap; }
 .seg-btn.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.seg.seg-2 { grid-template-columns: repeat(2, 1fr); }
+.seg-2 .seg-btn { white-space: normal; line-height: 1.2; padding: 4px 6px; }
 /* Die Knöpfe zeigen die Größe als Vorschau; feste Werte, damit „Sehr groß“ in eine Zeile passt */
 .seg-m { font-size: 14px; }
 .seg-l { font-size: 16px; }
