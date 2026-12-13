@@ -4,19 +4,34 @@
 // erkennbar), damit niemand mit einem harmlos aussehenden Text auf eine andere Seite lockt.
 
 const MAX_LINKS = 20;
+const MAX_URL = 2000; // längere „Adressen“ sind nicht echt – und könnten die Erkennung ausbremsen
+const MAX_TEXT = 100_000;
 // Kandidaten: ab „http(s)://“ oder „www.“ bis zum nächsten Leerraum bzw. typischen Trennzeichen
 const CANDIDATE = /\b(?:https?:\/\/|www\.)[^\s<>"'`]+/gi;
+const TRAILING = '.,;:!?\'"»“';
 
-/** Satzzeichen am Ende gehören meist nicht zur Adresse („Siehe https://x.de.“); Klammern nur, wenn offen. */
+/**
+ * Satzzeichen am Ende gehören meist nicht zur Adresse („Siehe https://x.de.“); Klammern nur, wenn offen.
+ * Zählt einmal und geht dann rückwärts – die Laufzeit wächst nur mit der Länge, nie im Quadrat
+ * (sonst könnte eine präparierte Adresse mit Zehntausenden Klammern die App einfrieren).
+ */
 function trimEnd(s) {
-  let out = s;
-  for (;;) {
-    const last = out.slice(-1);
-    if ('.,;:!?\'"»“'.includes(last)) { out = out.slice(0, -1); continue; }
-    if (last === ')' && (out.match(/\(/g) || []).length < (out.match(/\)/g) || []).length) { out = out.slice(0, -1); continue; }
-    if (last === ']' && !out.includes('[')) { out = out.slice(0, -1); continue; }
-    return out;
+  let open = 0;
+  let close = 0;
+  for (const c of s) {
+    if (c === '(') open++;
+    else if (c === ')') close++;
   }
+  const hasOpenBracket = s.includes('[');
+  let end = s.length;
+  while (end > 0) {
+    const c = s[end - 1];
+    if (TRAILING.includes(c)) { end--; continue; }
+    if (c === ')' && open < close) { close--; end--; continue; }
+    if (c === ']' && !hasOpenBracket) { end--; continue; }
+    break;
+  }
+  return s.slice(0, end);
 }
 
 /**
@@ -26,7 +41,8 @@ function trimEnd(s) {
 export function extractLinks(text) {
   const out = [];
   const seen = new Set();
-  for (const m of String(text || '').matchAll(CANDIDATE)) {
+  for (const m of String(text || '').slice(0, MAX_TEXT).matchAll(CANDIDATE)) {
+    if (m[0].length > MAX_URL) continue;
     const raw = trimEnd(m[0]);
     let url;
     try {
