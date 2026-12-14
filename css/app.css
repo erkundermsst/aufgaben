@@ -313,6 +313,19 @@ body.has-detail .detail { display: flex; border-left: 1px solid var(--border); }
   background: var(--surface); border-radius: 6px; box-shadow: var(--shadow);
 }
 .task:hover { background: var(--hover); }
+/* Wischen zum Löschen: senkrecht scrollt der Browser, waagerecht übernimmt die App */
+.tasks { position: relative; }
+#main .task { touch-action: pan-y; }
+.task.swiping { position: relative; z-index: 1; }
+.task.swipe-back { transition: transform .2s ease; }
+.swipe-under {
+  position: absolute; z-index: 0; border-radius: 6px;
+  display: flex; align-items: center; justify-content: flex-end; padding-right: 18px;
+  background: var(--danger-weak); color: var(--danger); font-weight: 700; white-space: nowrap;
+}
+.swipe-under > span { display: flex; align-items: center; gap: 8px; }
+.swipe-under .ic { width: 1.375rem; height: 1.375rem; }
+.swipe-under.armed { background: var(--danger); color: var(--on-danger); }
 .task.selected { background: var(--active); }
 .task.overdue { box-shadow: inset 4px 0 0 var(--danger), var(--shadow); background: color-mix(in srgb, var(--danger-weak) 45%, var(--surface)); }
 .task.overdue.selected { background: var(--active); }

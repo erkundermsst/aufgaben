@@ -25,7 +25,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.16.1 · Wiederholung repariert';
+const APP_VERSION = '1.17 · Wischen zum Löschen';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -303,6 +303,7 @@ const byCreatedDesc = (a, b) => b.createdAt - a.createdAt;
 const byDue = (a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : b.createdAt - a.createdAt);
 
 function renderTaskList() {
+  if (swipe?.active) { swipeListStale = true; return; } // nicht unter dem Finger neu zeichnen
   const box = els.main.querySelector('.task-scroll');
   if (!box || !route.view) return;
   const v = route.view;
@@ -756,14 +757,96 @@ async function deleteTaskConfirmed(id) {
     ok: 'Aufgabe löschen',
     danger: true,
   });
-  if (!ok) return;
+  if (!ok) return false;
   const t = store.deleteTask(id);
-  if (!t) return;
+  if (!t) return false;
   // Sofort ersetzen statt history.back(): das läuft zeitversetzt und könnte sich mit dem nächsten Tippen überschneiden
   if (route.task === id) location.replace(viewHref(route.view));
   // Nach der kurzen Frist die Anhänge in der Cloud löschen (der Abgleich stößt das Aufräumen an)
   if (t.attachments?.length) setTimeout(() => sync.sync('cleanup'), FILE_DELETE_GRACE_MS + 1000);
+  return true;
 }
+
+// ---------- Wischen zum Löschen (Handy) ----------
+// Eine Aufgabe in der Liste weit nach links wischen – mindestens die halbe Zeilenbreite –, dann kommt die
+// gewohnte Sicherheitsabfrage. Kürzer gewischt springt die Zeile zurück; ab der Hälfte zeigt der Hintergrund
+// „Jetzt loslassen“. Nur mit Finger oder Stift. Senkrechtes Scrollen bleibt dem Browser überlassen.
+
+const SWIPE_START_PX = 14; // so weit waagerecht, bevor das Wischen beginnt
+const SWIPE_SHARE = 0.5; // Anteil der Zeilenbreite, ab dem nach dem Loslassen gefragt wird
+let swipe = null;
+let swipeListStale = false; // Liste während des Wischens nicht neu zeichnen, danach nachholen
+let swallowClickUntil = 0;
+
+function swipeStart(e) {
+  if (swipe || selecting || stepDrag || els.dialog.open) return;
+  if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+  const row = e.target.closest?.('#main .task[data-id]');
+  if (!row) return;
+  swipe = { row, id: row.dataset.id, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, active: false, armed: false, under: null };
+}
+
+function swipeMove(e) {
+  const s = swipe;
+  if (!s || e.pointerId !== s.pointerId) return;
+  const dx = e.clientX - s.x0;
+  const dy = e.clientY - s.y0;
+  if (!s.active) {
+    if (Math.abs(dy) > SWIPE_START_PX && Math.abs(dy) >= Math.abs(dx)) { swipe = null; return; } // senkrecht: scrollen
+    if (dx > -SWIPE_START_PX || Math.abs(dx) < Math.abs(dy) * 1.5) return; // noch zu wenig, schräg oder nach rechts
+    if (!s.row.isConnected) { swipe = null; return; }
+    s.active = true;
+    s.width = s.row.offsetWidth;
+    const under = document.createElement('div');
+    under.className = 'swipe-under';
+    under.innerHTML = `<span><span class="swipe-label">Löschen</span>${icon('trash')}</span>`;
+    Object.assign(under.style, {
+      top: `${s.row.offsetTop}px`, left: `${s.row.offsetLeft}px`, width: `${s.width}px`, height: `${s.row.offsetHeight}px`,
+    });
+    s.row.parentElement.append(under);
+    s.under = under;
+    s.row.classList.add('swiping');
+    try { s.row.setPointerCapture(e.pointerId); } catch { /* ältere Browser: Ereignisse kommen trotzdem am Dokument an */ }
+  }
+  s.dx = Math.max(-s.width, Math.min(0, dx));
+  s.row.style.transform = `translateX(${s.dx}px)`;
+  const armed = -s.dx >= s.width * SWIPE_SHARE;
+  if (armed !== s.armed) {
+    s.armed = armed;
+    s.under.classList.toggle('armed', armed);
+    s.under.querySelector('.swipe-label').textContent = armed ? 'Jetzt loslassen' : 'Löschen';
+  }
+}
+
+async function swipeEnd(e, cancel = false) {
+  const s = swipe;
+  if (!s || (e && e.pointerId !== s.pointerId)) return;
+  swipe = null;
+  if (!s.active) return;
+  swallowClickUntil = Date.now() + 600; // das folgende „click“ öffnet die Aufgabe nicht
+  const back = () => {
+    s.row.classList.add('swipe-back');
+    s.row.style.transform = '';
+    setTimeout(() => { s.row.classList.remove('swiping', 'swipe-back'); s.under?.remove(); }, 250);
+    if (swipeListStale) { swipeListStale = false; renderTaskList(); }
+  };
+  if (cancel || !s.armed || !store.task(s.id)) { back(); return; }
+  s.row.classList.add('swipe-back');
+  s.row.style.transform = `translateX(${-s.width}px)`;
+  s.under.querySelector('.swipe-label').textContent = 'Löschen?';
+  const deleted = await deleteTaskConfirmed(s.id); // gewohnte Sicherheitsabfrage
+  if (!deleted) back();
+  else if (swipeListStale) { swipeListStale = false; renderTaskList(); }
+}
+
+document.addEventListener('pointerdown', swipeStart);
+document.addEventListener('pointermove', swipeMove);
+document.addEventListener('pointerup', (e) => swipeEnd(e));
+document.addEventListener('pointercancel', (e) => swipeEnd(e, true));
+// Nach dem Wischen kein „Antippen“ auslösen (Aufgabe öffnen, abhaken, Stern)
+document.addEventListener('click', (e) => {
+  if (Date.now() < swallowClickUntil && e.target.closest?.('#main .task')) { e.preventDefault(); e.stopPropagation(); }
+}, true);
 
 // ---------- Schritte ----------
 
