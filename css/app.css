@@ -595,6 +595,9 @@ body.step-dragging, body.step-dragging * { cursor: grabbing !important; }
 .att-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .att-sub { display: flex; align-items: center; gap: 8px; font-size: 0.875rem; color: var(--muted); }
+.att-open .att-sub { flex-wrap: wrap; row-gap: 2px; }
+.att-local { display: inline-flex; align-items: center; gap: 3px; color: var(--ok); font-weight: 600; }
+.att-local .ic { width: 1em; height: 1em; stroke-width: 2.4; }
 .att-bar { flex: 1; height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
 .att-bar-fill { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width .2s; }
 .att.indet .att-bar-fill { width: 35% !important; animation: indet 1.2s ease-in-out infinite; }
@@ -631,6 +634,8 @@ dialog:has(.viewer) {
 }
 .viewer-actions:empty { display: none; }
 .viewer-actions .btn { display: inline-flex; align-items: center; gap: 8px; }
+.viewer-actions:has(.viewer-note) { flex-wrap: wrap; }
+.viewer-note { flex-basis: 100%; margin: 0; text-align: center; font-size: 0.875rem; color: var(--muted); }
 .meta-att { color: var(--muted); }
 
 .detail-foot {

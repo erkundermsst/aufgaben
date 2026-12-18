@@ -11,6 +11,7 @@ import { icon } from './icons.js';
 import {
   MAX_BYTES, safeFileName, formatSize, formatShortDate, fileKind, badgeText, guessType, cloudErrorText, processPendingDeletes,
 } from './attachments.js';
+import { FileCache, AttachmentLoader, PREFETCH_MAX_BYTES } from './filecache.js';
 import { parseQuery, matchTask } from './search.js';
 import { extractLinks } from './links.js';
 import { processInbox } from './eingang.js';
@@ -25,7 +26,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.17 · Wischen zum Löschen';
+const APP_VERSION = '1.18 · Anhänge offline';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -39,12 +40,16 @@ const SMART = {
 const SEARCH = 'search';
 /** iPhone/iPad: Anhänge in der App anzeigen. Dropbox-Links bleiben dort im eingebetteten Browserfenster hängen. */
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+/** Wo Anhänge in der App angezeigt werden, bleiben sie auch auf dem Gerät gespeichert (offline verfügbar). */
+const OFFLINE_FILES = IOS;
 const FONT_SIZES = { m: 'Normal', l: 'Groß', xl: 'Sehr groß' };
 const DEFAULT_FONT_SIZE = 'l';
 
 const store = new Store();
 const cloud = new Dropbox(CONFIG);
 const sync = new SyncEngine(store, cloud);
+const fileCache = new FileCache();
+const files = new AttachmentLoader(fileCache, cloud, { canPrefetch: () => canPrefetchFiles() });
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const els = {
@@ -530,6 +535,7 @@ function renderDetail(force = false) {
   for (const el of els.detail.querySelectorAll('.att-bar-fill[data-p]')) el.style.width = `${el.dataset.p}%`;
   if (scroll) els.detail.querySelector('.detail-scroll').scrollTop = scroll;
   prefetchLinks(t);
+  prefetchFiles(t);
 }
 
 /**
@@ -587,7 +593,7 @@ function attRow(a) {
           <a class="att-main att-open" data-action="open-att" data-att="${esc(a.id)}" data-file="${esc(a.fileId)}" href="${esc(freshLink(a.fileId) || '#')}" target="_blank" rel="noopener noreferrer">
             <span class="att-badge kind-${fileKind(a.name, a.type)}">${esc(badgeText(a.name, a.type))}</span>
             <span class="att-text"><span class="att-name">${esc(a.name)}</span>
-              <span class="att-sub">${esc(formatSize(a.size))} · ${esc(formatShortDate(a.addedAt))}</span></span>
+              <span class="att-sub"><span>${esc(formatSize(a.size))} · ${esc(formatShortDate(a.addedAt))}</span>${OFFLINE_FILES && fileCache.has(a.fileId) ? LOCAL_MARK : ''}</span></span>
           </a>
           <button class="icon-btn att-del" data-action="delete-att" data-att="${esc(a.id)}" aria-label="Anhang ${esc(a.name)} löschen" title="Anhang löschen">${icon('close')}</button>
         </div>`;
@@ -614,6 +620,19 @@ function updateUploadRow(u) {
   row.classList.toggle('indet', uploadIndeterminate(u));
   row.querySelector('.att-bar-fill').style.width = `${Math.round(u.progress * 100)}%`;
   row.querySelector('.att-pct').textContent = uploadLabel(u);
+}
+
+const LOCAL_MARK = `<span class="att-local">${icon('check')}offline verfügbar</span>`;
+
+/** Hinweis „offline verfügbar“ in der offenen Aufgabe nachziehen, ohne sie neu zu zeichnen. */
+function updateLocalMarks() {
+  for (const el of els.detail.querySelectorAll('.att-open[data-file]')) {
+    const sub = el.querySelector('.att-sub');
+    const mark = sub?.querySelector('.att-local');
+    const has = fileCache.has(el.dataset.file);
+    if (has && sub && !mark) sub.insertAdjacentHTML('beforeend', LOCAL_MARK);
+    else if (!has && mark) mark.remove();
+  }
 }
 
 // ---------- Anhänge (Links zum Öffnen) ----------
@@ -657,6 +676,21 @@ function prefetchLinks(t) {
       })
       .catch(() => { /* wird beim Antippen erneut versucht */ });
   }
+}
+
+// ---------- Anhänge vorab laden (iPhone/iPad) ----------
+// Beim Öffnen einer Aufgabe holt die App deren Anhänge im Hintergrund auf das Gerät (Einstellung,
+// Standard: an). Danach öffnet ein Antippen sie sofort, auch im Flugmodus.
+
+const prefetchOn = () => ui.attPrefetch !== false;
+const looksOffline = () => navigator.onLine === false || sync.status.state === 'offline';
+
+function canPrefetchFiles() {
+  return OFFLINE_FILES && prefetchOn() && cloud.isConnected() && !looksOffline();
+}
+
+function prefetchFiles(t) {
+  if (t.attachments?.length && canPrefetchFiles()) files.prefetch(t.attachments);
 }
 
 function autosize(el) {
@@ -1077,6 +1111,52 @@ function badgeSettingsHtml() {
     </section>`;
 }
 
+// ---------- Anhänge auf diesem Gerät (Einstellungen) ----------
+
+function fileCacheUsageText() {
+  if (!fileCache.loaded) return 'Wird ermittelt …';
+  if (fileCache.broken) return `Dieser Browser erlaubt hier keinen Speicher für Anhänge (zum Beispiel im privaten Modus). Sie werden dann bei jedem Öffnen aus ${cloud.label} geladen.`;
+  const { count, bytes } = fileCache.usage();
+  return count
+    ? `Belegt: ${count === 1 ? '1 Anhang' : `${count} Anhänge`}, ${formatSize(bytes)} (höchstens ${formatSize(fileCache.limit)}).`
+    : `Noch keine Anhänge gespeichert (Platz für bis zu ${formatSize(fileCache.limit)}).`;
+}
+
+function fileCacheSettingsHtml() {
+  const on = prefetchOn();
+  const empty = !fileCache.usage().count;
+  return `
+    <section class="set-sec">
+      <h3>${icon('paperclip')}Anhänge auf diesem Gerät</h3>
+      <p class="small">Geöffnete Anhänge bleiben auf diesem Gerät gespeichert und öffnen sich danach sofort – auch ohne Internet. Wird es zu voll, fliegen die am längsten nicht geöffneten zuerst heraus. In ${esc(cloud.label)} bleibt alles erhalten.</p>
+      <div class="seg seg-2" role="radiogroup" aria-label="Anhänge vorab laden">
+        <button type="button" class="seg-btn${on ? ' on' : ''}" role="radio" aria-checked="${on}" data-action="att-prefetch" data-on="1">Vorab laden</button>
+        <button type="button" class="seg-btn${on ? '' : ' on'}" role="radio" aria-checked="${!on}" data-action="att-prefetch" data-on="0">Erst beim Antippen</button>
+      </div>
+      <p class="small">„Vorab laden“: Beim Öffnen einer Aufgabe werden ihre Anhänge (bis ${formatSize(PREFETCH_MAX_BYTES).replace(' ', '\u00a0')} je Datei) schon im Hintergrund geholt, auch über Mobilfunk.</p>
+      <p class="small att-usage">${esc(fileCacheUsageText())}</p>
+      <div class="btn-row"><button type="button" class="btn att-clear" data-action="clear-att-cache"${empty ? ' disabled' : ''}>Speicher leeren</button></div>
+    </section>`;
+}
+
+/** Belegten Platz in den offenen Einstellungen nachziehen. */
+function refreshFileCacheUsage() {
+  if (!isSettingsOpen()) return;
+  const el = els.dialog.querySelector('.att-usage');
+  if (el) el.textContent = fileCacheUsageText();
+  const btn = els.dialog.querySelector('.att-clear');
+  if (btn) btn.disabled = !fileCache.usage().count;
+}
+
+async function clearFileCache() {
+  try {
+    await fileCache.clear();
+    toast(`Die gespeicherten Anhänge wurden von diesem Gerät gelöscht. In ${cloud.label} bleiben sie erhalten.`);
+  } catch (e) {
+    toast(`Der Speicher ließ sich nicht leeren (${e?.message || e}).`, null, null, 8000);
+  }
+}
+
 // ---------- Anhänge ----------
 
 // Ein einziges, dauerhaftes Dateifeld: Die Detailansicht wird oft neu gezeichnet (z. B. nach
@@ -1135,6 +1215,9 @@ async function addFiles(taskId, files) {
         addedAt: Date.now(),
       };
       uploads.delete(u.id);
+      // Die Datei ist ja schon hier: gleich auf dem Gerät behalten (sofort und offline zu öffnen);
+      // große wie beim Vorabladen erst, wenn sie einmal geöffnet werden
+      if (OFFLINE_FILES && u.size <= PREFETCH_MAX_BYTES) fileCache.put(att.fileId, u.file, { type: att.type || guessType(att.name), rev: meta.rev }).catch(() => {});
       if (!store.addAttachment(taskId, att)) {
         // Die Aufgabe wurde während des Hochladens gelöscht: Datei wieder entfernen
         store.queueFileDeletes([att.fileId]);
@@ -1190,16 +1273,21 @@ async function openAttachment(taskId, attId) {
 // ---------- Anhänge anzeigen (iPhone/iPad) ----------
 // Die Datei wird über die Dropbox-Schnittstelle in die App geladen und hier angezeigt: Fotos,
 // PDFs, Videos und Töne direkt, alles andere über „Teilen / Sichern“ (z. B. in „Dateien“).
+// Einmal geladen bleibt sie auf dem Gerät (filecache.js) und öffnet sich danach sofort, auch offline.
 
 let viewerFile = null;
 
 async function openViewer(taskId, attId) {
   const att = findAttachment(taskId, attId);
   if (!att) return;
-  if (!cloud.isConnected()) { needCloud(); return; }
-  if (navigator.onLine === false) {
-    toast('Keine Internetverbindung – Anhänge lassen sich nur online öffnen.', null, null, 8000);
-    return;
+  await fileCache.ready();
+  const local = fileCache.has(att.fileId);
+  if (!local) {
+    if (!cloud.isConnected()) { needCloud(); return; }
+    if (navigator.onLine === false) {
+      toast('Keine Internetverbindung – dieser Anhang ist noch nicht auf diesem Gerät gespeichert.', null, null, 8000);
+      return;
+    }
   }
   const type = att.type || guessType(att.name);
   const kind = fileKind(att.name, type);
@@ -1210,23 +1298,27 @@ async function openViewer(taskId, attId) {
         <h2>${esc(att.name)}</h2>
         <button type="button" class="icon-btn" data-dlg-close="" aria-label="Schließen" title="Schließen">${icon('close')}</button>
       </header>
-      <div class="viewer-body"><p class="viewer-msg">Wird geladen …</p></div>
+      <div class="viewer-body"><p class="viewer-msg">${local ? 'Wird geöffnet …' : 'Wird geladen …'}</p></div>
       <div class="viewer-actions"></div>
     </div>`);
   const box = els.dialog.querySelector('.viewer');
   const msg = box.querySelector('.viewer-msg');
   let url = null;
   let downloadUrl = null;
-  closed.then(() => {
-    viewerFile = null;
+  const release = () => {
     if (url) URL.revokeObjectURL(url);
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    url = null;
+    downloadUrl = null;
+  };
+  closed.then(() => {
+    viewerFile = null;
+    release();
   });
-  try {
-    const blob = await cloud.downloadFile(att.fileId, type, (p) => {
-      if (msg.isConnected) msg.textContent = `Wird geladen … ${Math.round(p * 100)} %`;
-    });
+
+  const show = (blob) => {
     if (!box.isConnected) return;
+    release();
     // Nur sichere Darstellungen: Eine „PDF“ wird immer als PDF gezeigt, nie als Webseite – auch wenn der
     // gespeicherte Dateityp etwas anderes behauptet (sonst liefe eine eingeschleuste Seite mit den Rechten der App).
     url = URL.createObjectURL(kind === 'pdf' ? new Blob([blob], { type: 'application/pdf' }) : blob);
@@ -1247,13 +1339,51 @@ async function openViewer(taskId, attId) {
       ? `<button type="button" class="btn primary" data-action="viewer-share">${icon('share')}<span>Teilen / Sichern</span></button>`
       : `<a class="btn primary btn-link" href="${downloadUrl}" download="${esc(att.name)}">Herunterladen</a>`;
     viewerFile = file;
-  } catch (e) {
+  };
+
+  const fail = (e) => {
     if (!box.isConnected) return;
     const missing = e.code === 'path/not_found';
-    msg.textContent = missing
+    const text = missing
       ? `Diese Datei gibt es in ${cloud.label} nicht mehr.`
       : `Der Anhang lässt sich gerade nicht laden. ${cloudErrorText(e, cloud.label)}`;
-    if (missing) box.querySelector('.viewer-actions').innerHTML = '<button type="button" class="btn danger" data-dlg-close="remove">Anhang entfernen</button>';
+    const body = box.querySelector('.viewer-body');
+    body.innerHTML = `<p class="viewer-msg">${esc(text)}</p>`;
+    box.querySelector('.viewer-actions').innerHTML = missing
+      ? '<button type="button" class="btn danger" data-dlg-close="remove">Anhang entfernen</button>'
+      : '';
+  };
+
+  const cached = local ? await files.cached(att) : null;
+  if (cached) {
+    show(cached.blob);
+    // Im Hintergrund prüfen, ob die Datei in Dropbox inzwischen geändert oder gelöscht wurde
+    if (cloud.isConnected() && !looksOffline()) {
+      files.check(att).then(async (state) => {
+        if (!box.isConnected) return;
+        if (state === 'missing') {
+          // Die Kopie auf dem Gerät ist jetzt die einzige: weiter zeigen, „Teilen / Sichern“ bleibt
+          box.querySelector('.viewer-actions').insertAdjacentHTML('afterbegin',
+            `<p class="viewer-note">Diese Datei gibt es in ${esc(cloud.label)} nicht mehr – angezeigt wird die Kopie auf diesem Gerät.</p>`);
+          box.querySelector('.viewer-actions').insertAdjacentHTML('beforeend',
+            '<button type="button" class="btn danger" data-dlg-close="remove">Anhang entfernen</button>');
+        } else if (state === 'changed') {
+          try { show((await files.load(att)).blob); } catch { /* die bisherige Fassung bleibt sichtbar */ }
+        }
+      });
+    }
+  } else if (!cloud.isConnected() || navigator.onLine === false) {
+    if (!cloud.isConnected()) fail(new Error(`Nicht mit ${cloud.label} verbunden.`));
+    else fail({ name: 'NetworkError' });
+  } else {
+    try {
+      const { blob } = await files.load(att, (p) => {
+        if (msg.isConnected) msg.textContent = `Wird geladen … ${Math.round(p * 100)} %`;
+      });
+      show(blob);
+    } catch (e) {
+      fail(e);
+    }
   }
   if ((await closed) === 'remove') store.removeAttachment(taskId, attId);
 }
@@ -1459,6 +1589,12 @@ function cleanupFiles() {
   cleaning = processPendingDeletes(store, cloud)
     .catch((e) => console.warn(`Aufräumen in ${cloud.label} fehlgeschlagen`, e))
     .finally(() => { cleaning = null; });
+}
+
+/** Gespeicherte Anhänge entfernen, die keine Aufgabe mehr braucht (nach dem Abgleich). */
+function pruneFileCache() {
+  if (!OFFLINE_FILES || !fileCache.loaded || !fileCache.usage().count) return;
+  fileCache.prune(store.referencedFileIds()).catch(() => { /* beim nächsten Mal */ });
 }
 
 let inboxRun = null;
@@ -1856,6 +1992,7 @@ function settingsHtml() {
       <p class="small">„Täglich ab heute“: Jede neue Aufgabe ist heute fällig und wiederholt sich täglich – versehentliches Abhaken lässt sie nicht verschwinden. Ausnahme „Unverplant“: Dort entsteht sie ohne Datum. Gilt nur für dieses Gerät.</p>
     </section>
     ${badgeSettingsHtml()}
+    ${OFFLINE_FILES ? fileCacheSettingsHtml() : ''}
 
     <section class="set-sec">
       <h3>Einrichtung</h3>
@@ -1969,6 +2106,7 @@ async function disconnectAndWipe() {
   const revoked = await cloud.revoke(); // Schlüssel auch bei Dropbox ungültig machen (wichtig an fremden Rechnern)
   cloud.logout();
   store.wipe();
+  await fileCache.destroy(); // auch die auf dem Gerät gespeicherten Anhänge
   for (const key of Object.keys(localStorage)) {
     if (key.startsWith('aufgaben.')) { try { localStorage.removeItem(key); } catch { /* egal */ } } // Einstellungen dieses Geräts
   }
@@ -2098,6 +2236,12 @@ document.addEventListener('click', (e) => {
     }
     case 'delete-att': deleteAttachment(id, el.dataset.att); break;
     case 'viewer-share': shareViewerFile(); break;
+    case 'att-prefetch':
+      ui.attPrefetch = el.dataset.on === '1';
+      saveUi();
+      rerenderSettings();
+      break;
+    case 'clear-att-cache': clearFileCache(); break;
     case 'ms-import': msImport(); break;
     case 'toggle-step': toggleStep(id, el.closest('[data-step]')?.dataset.step); break;
     case 'delete-step': deleteStep(id, el.closest('[data-step]')?.dataset.step); break;
@@ -2242,8 +2386,12 @@ function init() {
     const el = els.sidebar.querySelector('.sync-status');
     if (el) el.outerHTML = syncStatusHtml();
     refreshSettingsStatus();
-    if (sync.status.state === 'ok') { cleanupFiles(); checkInbox(); }
+    if (sync.status.state === 'ok') { cleanupFiles(); checkInbox(); pruneFileCache(); }
   });
+  if (OFFLINE_FILES) {
+    fileCache.addEventListener('change', () => { updateLocalMarks(); refreshFileCacheUsage(); });
+    fileCache.ready().then(pruneFileCache);
+  }
   document.body.append(filePicker);
   filePicker.addEventListener('change', () => {
     const files = [...filePicker.files];

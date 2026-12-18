@@ -1,7 +1,8 @@
 // Service Worker: macht die App offline startfähig.
 // Strategie "Netz zuerst": Ist das Netz da, kommt immer die neueste Fassung von GitHub Pages
 // (Updates brauchen also keine Versionsnummer). Ohne Netz oder bei sehr langsamer Verbindung
-// wird die zuletzt gespeicherte Fassung verwendet. Zugriffe auf Dropbox werden nie zwischengespeichert.
+// wird die zuletzt gespeicherte Fassung verwendet. Zugriffe auf Dropbox werden hier nie zwischengespeichert
+// (Anhänge speichert die App selbst auf dem Gerät, siehe js/filecache.js).
 //
 // Offline-Start (Fehler vom 13.12.2026: im Flugmodus blieb die App weiß): Antwortet das Netz gar nicht,
 // wartete früher jede Datei 4 Sekunden – nacheinander geladen ergab das rund 16 Sekunden weiße Seite.
@@ -24,6 +25,7 @@ const SHELL = [
   './js/dates.js',
   './js/icons.js',
   './js/attachments.js',
+  './js/filecache.js',
   './js/search.js',
   './js/repeat.js',
   './js/msimport.js',

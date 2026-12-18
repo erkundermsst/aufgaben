@@ -433,17 +433,19 @@ export class Dropbox {
 
   /**
    * Lädt einen Anhang in die App (zum Anzeigen auf iPhone/iPad, wo die Links von Dropbox im
-   * eingebetteten Browserfenster hängen bleiben).
+   * eingebetteten Browserfenster hängen bleiben; danach bleibt er auf dem Gerät, siehe filecache.js).
    * @param type     Dateityp für die Anzeige (z. B. image/jpeg)
    * @param onProgress Rückruf mit dem Anteil 0…1, falls Dropbox die Größe mitteilt
-   * @returns Blob
+   * @returns { blob, rev } – rev ist die Fassung der Datei in Dropbox (null, falls nicht mitgeteilt)
    */
   async downloadFile(fileId, type = '', onProgress = null) {
     const res = await this.fetchApi(`${CONTENT}/2/files/download`, {
       method: 'POST', headers: { 'Dropbox-API-Arg': headerJson({ path: fileRef(fileId) }) },
     });
+    let rev = null;
+    try { rev = JSON.parse(res.headers.get('Dropbox-API-Result') || 'null')?.rev || null; } catch { /* ohne Fassung */ }
     const total = Number(res.headers.get('Content-Length')) || 0;
-    if (!onProgress || !total || !res.body?.getReader) return new Blob([await res.blob()], { type });
+    if (!onProgress || !total || !res.body?.getReader) return { blob: new Blob([await res.blob()], { type }), rev };
     const reader = res.body.getReader();
     const chunks = [];
     let received = 0;
@@ -454,7 +456,13 @@ export class Dropbox {
       received += value.length;
       onProgress(Math.min(1, received / total));
     }
-    return new Blob(chunks, { type });
+    return { blob: new Blob(chunks, { type }), rev };
+  }
+
+  /** Aktuelle Fassung eines Anhangs in Dropbox (um eine gespeicherte Kopie zu prüfen). */
+  async fileRev(fileId) {
+    const m = await this.rpc('files/get_metadata', { path: fileRef(fileId) });
+    return m.rev || null;
   }
 
   /** Löscht einen Anhang (nur über seine Datei-ID). Gibt es ihn schon nicht mehr, zählt das als erledigt. */
