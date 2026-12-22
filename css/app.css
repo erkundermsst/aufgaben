@@ -462,15 +462,15 @@ body.has-detail .detail { display: flex; border-left: 1px solid var(--border); }
   min-height: 48px; margin-left: 10px;
   border-top: 1px solid var(--border);
 }
-.step { align-items: flex-start; } /* lange Schritte umbrechen, Kreis bleibt oben */
+.step, .add-step { align-items: flex-start; } /* lange Schritte umbrechen, Kreis bleibt oben */
 .step .check { width: 44px; height: 46px; }
 .step .check .ic { width: 1.1875rem; height: 1.1875rem; padding: 2px; border-width: 1.7px; }
-.step-input, .add-step input {
+.step-input, .step-new {
   flex: 1; min-width: 0; min-height: 46px; padding: 0 4px;
   border: 0; outline: 0; background: transparent;
   font-size: 1rem; font-weight: 600; /* unter 16 px vergrößert das iPhone die Seite beim Tippen */
 }
-.step-input {
+.step-input, .step-new {
   display: block; padding: 12px 4px; line-height: 1.35;
   resize: none; overflow: hidden;
   -webkit-hyphens: auto; hyphens: auto; /* lange Wörter mit Trennstrich umbrechen (Seite ist lang="de") */
@@ -494,10 +494,10 @@ body.has-detail .detail { display: flex; border-left: 1px solid var(--border); }
 .steps.sorting .step.dragging .step-grip { color: var(--accent); }
 body.step-dragging, body.step-dragging * { cursor: grabbing !important; }
 .add-step { color: var(--accent); }
-.add-step-plus { width: 44px; display: grid; place-items: center; }
+.add-step-plus { width: 44px; height: 46px; display: grid; place-items: center; }
 .add-step-plus .ic { width: 19px; height: 19px; }
-.add-step input::placeholder { color: var(--accent); opacity: 1; }
-.add-step input:focus::placeholder { color: var(--faint); }
+.step-new::placeholder { color: var(--accent); opacity: 1; }
+.step-new:focus::placeholder { color: var(--faint); }
 .title-input {
   flex: 1; min-width: 0; padding: 10px 4px;
   border: 0; outline: 0; background: transparent; resize: none; overflow: hidden;

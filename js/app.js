@@ -487,7 +487,7 @@ function renderDetail(force = false) {
         ${steps.length ? `<ul class="steps" aria-label="Schritte">${steps.map(stepRow).join('')}</ul>` : ''}
         <form class="add-step" autocomplete="off">
           <span class="add-step-plus" aria-hidden="true">${icon('plus')}</span>
-          <input type="text" name="stepTitle" value="${esc(stepDraft.taskId === t.id ? stepDraft.text : '')}" placeholder="${steps.length ? 'Nächster Schritt' : 'Schritt hinzufügen'}" maxlength="500" enterkeyhint="enter" aria-label="Neuer Schritt">
+          <textarea class="step-new" name="stepTitle" rows="1" placeholder="${steps.length ? 'Nächster Schritt' : 'Schritt hinzufügen'}" maxlength="500" enterkeyhint="enter" aria-label="Neuer Schritt">${esc(stepDraft.taskId === t.id ? stepDraft.text : '')}</textarea>
         </form>
       </div>
 
@@ -530,7 +530,7 @@ function renderDetail(force = false) {
       <button class="icon-btn danger" data-action="delete-task" aria-label="Aufgabe löschen" title="Aufgabe löschen">${icon('trash')}</button>
     </footer>`;
   autosize(els.detail.querySelector('.title-input'));
-  for (const el of els.detail.querySelectorAll('.step-input, .note-input')) autosize(el);
+  for (const el of els.detail.querySelectorAll('.step-input, .step-new, .note-input')) autosize(el);
   // Breite der Fortschrittsbalken per Skript setzen (die Schutzregeln der Seite verbieten style-Attribute)
   for (const el of els.detail.querySelectorAll('.att-bar-fill[data-p]')) el.style.width = `${el.dataset.p}%`;
   if (scroll) els.detail.querySelector('.detail-scroll').scrollTop = scroll;
@@ -892,7 +892,7 @@ function addStep(form) {
   // Gleich neu zeichnen (sonst erst nach dem Verlassen des Felds) und im Feld bleiben,
   // damit man den nächsten Schritt direkt eintippen kann
   renderDetail(true);
-  const next = els.detail.querySelector('.add-step input');
+  const next = els.detail.querySelector('.step-new');
   next?.focus();
   next?.scrollIntoView({ block: 'nearest' });
 }
@@ -2290,7 +2290,7 @@ document.addEventListener('input', (e) => {
   if (t.classList.contains('search-input')) { onSearchInput(t); return; }
   if (t.name === 'stepTitle') stepDraft = { taskId: els.detail.dataset.id, text: t.value };
   if (t.name === 'taskTitle') t.form.classList.toggle('has-text', !!t.value.trim());
-  if (t.classList.contains('title-input') || t.classList.contains('step-input') || t.classList.contains('note-input')) autosize(t);
+  if (t.classList.contains('title-input') || t.classList.contains('step-input') || t.classList.contains('step-new') || t.classList.contains('note-input')) autosize(t);
   if (t.matches('#detail textarea[data-field]')) scheduleCommit(t);
 });
 
@@ -2309,6 +2309,8 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape' && stepDrag) { endStepDrag(null, true); return; }
+  // Neuer Schritt: Das Feld bricht lange Texte selbst um, Enter legt den Schritt an
+  if (e.key === 'Enter' && !e.isComposing && t.classList?.contains('step-new')) { e.preventDefault(); addStep(t.form); return; }
   if (e.key === 'Enter' && (t.classList?.contains('title-input') || t.classList?.contains('step-input'))) { e.preventDefault(); t.blur(); return; }
   if (e.key === 'Enter' && t.classList?.contains('search-input')) { t.blur(); return; } // Tastatur schließen, Treffer stehen schon da
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && !els.dialog.open) { e.preventDefault(); openSearch(); return; }
