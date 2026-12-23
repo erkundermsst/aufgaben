@@ -26,7 +26,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.18 · Anhänge offline';
+const APP_VERSION = '1.19 · Schritte sicher verschieben';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -531,6 +531,9 @@ function renderDetail(force = false) {
     </footer>`;
   autosize(els.detail.querySelector('.title-input'));
   for (const el of els.detail.querySelectorAll('.step-input, .step-new, .note-input')) autosize(el);
+  // Schon hier und direkt am Griff anmelden: Der Browser legt zu Beginn der Berührung fest, ob er auf die Seite
+  // wartet, und nach einem Neuzeichnen gehen Berührungen weiter an den alten Griff.
+  for (const el of els.detail.querySelectorAll('.step-grip')) el.addEventListener('touchmove', blockScroll, { passive: false });
   // Breite der Fortschrittsbalken per Skript setzen (die Schutzregeln der Seite verbieten style-Attribute)
   for (const el of els.detail.querySelectorAll('.att-bar-fill[data-p]')) el.style.width = `${el.dataset.p}%`;
   if (scroll) els.detail.querySelector('.detail-scroll').scrollTop = scroll;
@@ -928,9 +931,34 @@ async function deleteStep(taskId, stepId) {
 
 // ---------- Schritte verschieben ----------
 // Am Griff (drei Striche) mit Finger oder Maus ziehen. Die anderen Schritte rücken dabei zur Seite;
-// gespeichert wird erst beim Loslassen. Am PC geht auch: Griff mit Tab ansteuern, dann Pfeil hoch/runter.
+// gespeichert wird erst beim Loslassen. Mit dem Finger beginnt das Ziehen erst nach kurzem Halten: Der Griff
+// liegt dort, wo beim Scrollen der Daumen wischt, und sonst verrutschen Schritte aus Versehen. Am PC geht auch: Griff mit Tab ansteuern, dann Pfeil hoch/runter.
 
+const STEP_HOLD_MS = 300; // so lange den Griff halten, bis der Schritt sich ziehen lässt
+const STEP_HOLD_MOVE_PX = 8; // bewegt sich der Finger vorher weiter, ist es Scrollen
+const STEP_SWAP_SHARE = 0.7; // so weit muss der Nachbar überdeckt sein, bis die Plätze tauschen
 let stepDrag = null;
+let stepHold = null; // Finger liegt auf dem Griff, Ziehen hat noch nicht begonnen
+
+/** Während des Ziehens darf der Browser nicht scrollen. */
+function blockScroll(e) { if (stepDrag && e.cancelable) e.preventDefault(); }
+
+function holdStep(e, grip) {
+  cancelStepHold();
+  if (stepDrag) return;
+  const hold = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+  hold.timer = setTimeout(() => {
+    if (stepHold !== hold) return;
+    stepHold = null;
+    startStepDrag({ button: 0, pointerId: hold.pointerId, clientY: hold.y, preventDefault() {} }, grip);
+  }, STEP_HOLD_MS);
+  stepHold = hold;
+}
+
+function cancelStepHold() {
+  if (stepHold) clearTimeout(stepHold.timer);
+  stepHold = null;
+}
 
 function startStepDrag(e, grip) {
   if (e.button > 0 || stepDrag) return; // nur linke Maustaste bzw. ein Finger
@@ -966,14 +994,14 @@ function layoutStepDrag() {
   const min = d.tops[0] - d.tops[d.from];
   const max = d.tops[last] + d.heights[last] - d.tops[d.from] - d.heights[d.from];
   const off = Math.min(Math.max(dy, min), max);
-  // Platz tauschen, sobald die Unterkante (beim Ziehen nach unten) bzw. die Oberkante (nach oben) die Mitte
-  // des Nachbarn überschreitet. (Mit der Mitte des gezogenen Schritts ging es bei gleich hohen Schritten
+  // Platz tauschen, sobald die Unterkante (beim Ziehen nach unten) bzw. die Oberkante (nach oben) den
+  // Nachbarn zu gut zwei Dritteln überdeckt. (Mit der Mitte des gezogenen Schritts ging es bei gleich hohen Schritten
   // nie ganz nach oben oder unten – bei zwei Schritten also gar nicht.)
   const top = d.tops[d.from] + off;
   const bottom = top + d.heights[d.from];
   let to = d.from;
-  for (let j = d.from + 1; j <= last; j++) if (bottom > d.tops[j] + d.heights[j] / 2) to = j;
-  for (let j = d.from - 1; j >= 0; j--) if (top < d.tops[j] + d.heights[j] / 2) to = j;
+  for (let j = d.from + 1; j <= last; j++) if (bottom > d.tops[j] + d.heights[j] * STEP_SWAP_SHARE) to = j;
+  for (let j = d.from - 1; j >= 0; j--) if (top < d.tops[j] + d.heights[j] * (1 - STEP_SWAP_SHARE)) to = j;
   d.to = to;
   const h = d.heights[d.from];
   d.rows.forEach((r, j) => {
@@ -1009,19 +1037,26 @@ function endStepDrag(e, cancel = false) {
   d.rows[0]?.parentElement?.classList.remove('sorting');
   const moved = !cancel && d.to !== d.from && store.moveStep(d.taskId, d.stepId, d.to);
   if (!moved && detailStale) renderDetail();
+  if (moved) toast('Schritt verschoben', 'Rückgängig', () => store.moveStep(d.taskId, d.stepId, d.from));
 }
 
 document.addEventListener('pointerdown', (e) => {
   const grip = e.target.closest?.('.step-grip');
-  if (grip && els.detail.contains(grip)) startStepDrag(e, grip);
+  if (!grip || !els.detail.contains(grip)) return;
+  if (e.pointerType === 'mouse') startStepDrag(e, grip);
+  else holdStep(e, grip);
 });
+// Langes Drücken auf den Griff soll kein Menü öffnen (Android)
+document.addEventListener('contextmenu', (e) => { if (e.target.closest?.('.step-grip')) e.preventDefault(); });
 document.addEventListener('pointermove', (e) => {
+  if (stepHold && e.pointerId === stepHold.pointerId
+    && Math.hypot(e.clientX - stepHold.x, e.clientY - stepHold.y) > STEP_HOLD_MOVE_PX) cancelStepHold();
   if (!stepDrag || e.pointerId !== stepDrag.pointerId) return;
   stepDrag.y = e.clientY;
   layoutStepDrag();
 });
-document.addEventListener('pointerup', (e) => endStepDrag(e));
-document.addEventListener('pointercancel', (e) => endStepDrag(e, true));
+document.addEventListener('pointerup', (e) => { cancelStepHold(); endStepDrag(e); });
+document.addEventListener('pointercancel', (e) => { cancelStepHold(); endStepDrag(e, true); });
 
 /** Pfeil hoch/runter auf dem Griff: Schritt um eins verschieben, Griff behält den Fokus. */
 function moveStepByKey(grip, delta) {

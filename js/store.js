@@ -1,7 +1,7 @@
 // Lokaler Datenbestand: liegt im Browser (localStorage), funktioniert offline.
 // Jede Änderung bekommt einen Zeitstempel und markiert den Bestand als "noch nicht hochgeladen".
 
-import { emptyDoc, normalizeDoc, mergeDocs, pruneTombstones } from './merge.js';
+import { emptyDoc, normalizeDoc, mergeDocs, partTimes, pruneTombstones } from './merge.js';
 import { dueState } from './dates.js';
 import { nextDue, normalizeRepeat, rebaseRepeat } from './repeat.js';
 
@@ -23,6 +23,13 @@ export function newId(prefix = '') {
 /** Neuer Zeitstempel, garantiert jünger als die bisherige Fassung (auch bei verstellter Uhr). */
 function stamp(prev) {
   return Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1);
+}
+
+/** Zeitstempel für eine geänderte Aufgabe; Schritte und übrige Angaben werden getrennt gezählt. */
+function taskStamps(prev, { steps = false, base = false }) {
+  const updatedAt = stamp(prev);
+  const old = partTimes(prev);
+  return { stepsAt: steps ? updatedAt : old.stepsAt, baseAt: base ? updatedAt : old.baseAt, updatedAt };
 }
 
 export class Store extends EventTarget {
@@ -223,9 +230,10 @@ export class Store extends EventTarget {
   updateTask(id, patch) {
     const t = this.task(id);
     if (!t) return;
-    const changed = Object.keys(patch).some((k) => JSON.stringify(t[k]) !== JSON.stringify(patch[k]));
-    if (!changed) return;
-    this.doc.tasks[id] = { ...t, ...patch, updatedAt: stamp(t) };
+    const changed = Object.keys(patch).filter((k) => JSON.stringify(t[k]) !== JSON.stringify(patch[k]));
+    if (!changed.length) return;
+    const parts = { steps: changed.includes('steps'), base: changed.some((k) => k !== 'steps') };
+    this.doc.tasks[id] = { ...t, ...patch, ...taskStamps(t, parts) };
     this.commit();
   }
 
@@ -324,7 +332,7 @@ export class Store extends EventTarget {
         this.doc.tasks[nextId] = next;
       }
     }
-    this.doc.tasks[id] = { ...t, done: true, doneAt: now, spawned: next ? next.id : null, updatedAt: stamp(t) };
+    this.doc.tasks[id] = { ...t, done: true, doneAt: now, spawned: next ? next.id : null, ...taskStamps(t, { base: true }) };
     this.commit();
     return next;
   }
@@ -337,7 +345,7 @@ export class Store extends EventTarget {
     if (s && !s.done && s.updatedAt === s.createdAt) {
       this.doc.tasks[s.id] = { id: s.id, deleted: true, updatedAt: stamp(s) };
     }
-    this.doc.tasks[id] = { ...t, done: false, doneAt: null, spawned: null, updatedAt: stamp(t) };
+    this.doc.tasks[id] = { ...t, done: false, doneAt: null, spawned: null, ...taskStamps(t, { base: true }) };
     this.commit();
   }
 
@@ -361,7 +369,8 @@ export class Store extends EventTarget {
   }
 
   // ---------- Schritte (Unteraufgaben) ----------
-  // Schritte gehören zur Aufgabe und werden mit ihr abgeglichen (neuere Fassung der Aufgabe gewinnt).
+  // Schritte gehören zur Aufgabe und werden mit ihr abgeglichen (die neuere Schrittliste gewinnt,
+  // unabhängig von Änderungen an Datum, Titel usw.).
 
   /** Hängt einen Schritt hinten an. Liefert seine ID, oder null bei leerem Titel. */
   addStep(taskId, title) {

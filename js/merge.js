@@ -2,7 +2,8 @@
 //
 // tasks.json: { format: 1, lists: { <id>: Liste }, tasks: { <id>: Aufgabe } }
 // Jeder Eintrag hat einen eigenen Zeitstempel "updatedAt". Beim Zusammenführen zweier Stände
-// gewinnt pro Eintrag die neuere Fassung. Gelöschte Einträge bleiben als Löschvermerk
+// gewinnt pro Eintrag die neuere Fassung; bei Aufgaben getrennt für die Schritte (stepsAt) und
+// alles Übrige (baseAt), damit ein neues Datum keine alte Schrittliste zurückholt. Gelöschte Einträge bleiben als Löschvermerk
 // ({ id, deleted: true, updatedAt }) erhalten, damit sie auf anderen Geräten nicht wieder
 // auftauchen. Löschvermerke werden nach TOMBSTONE_DAYS Tagen entfernt.
 
@@ -60,6 +61,7 @@ function cleanTask(t) {
     attachments: Array.isArray(t.attachments) ? t.attachments.filter(isObj).slice(0, 200).map(cleanAttachment) : [],
     createdAt: num(t.createdAt, t.updatedAt),
   };
+  for (const k of ['stepsAt', 'baseAt']) if (k in t && !Number.isFinite(t[k])) delete out[k];
   if ('repeat' in t) out.repeat = normalizeRepeat(t.repeat);
   return out;
 }
@@ -91,10 +93,38 @@ function newer(a, b) {
   return stableStringify(a) >= stableStringify(b) ? a : b;
 }
 
-function mergeMap(x, y) {
+/**
+ * Wann wurden die Schritte (stepsAt) und wann die übrigen Angaben (baseAt) zuletzt geändert?
+ * Ohne diese Felder, oder wenn updatedAt jünger ist als beide (Änderung durch eine ältere App-Version,
+ * „Rückgängig“ nach dem Löschen), gilt updatedAt für beides.
+ */
+export function partTimes(t) {
+  const { stepsAt, baseAt, updatedAt } = t;
+  if (!Number.isFinite(stepsAt) || !Number.isFinite(baseAt) || Math.max(stepsAt, baseAt) !== updatedAt) {
+    return { stepsAt: updatedAt, baseAt: updatedAt };
+  }
+  return { stepsAt, baseAt };
+}
+
+/** Schritte und übrige Angaben einer Aufgabe getrennt zusammenführen: Je Teil gewinnt die neuere Fassung. */
+function mergeTask(a, b) {
+  const win = newer(a, b);
+  if (a.deleted || b.deleted) return win;
+  const lose = win === a ? b : a;
+  const w = partTimes(win);
+  const l = partTimes(lose);
+  const steps = l.stepsAt > w.stepsAt ? lose : win;
+  const base = l.baseAt > w.baseAt ? lose : win;
+  if (steps === base) return win;
+  const stepsAt = Math.max(w.stepsAt, l.stepsAt);
+  const baseAt = Math.max(w.baseAt, l.baseAt);
+  return { ...base, steps: steps.steps, stepsAt, baseAt, updatedAt: Math.max(stepsAt, baseAt) };
+}
+
+function mergeMap(x, y, pick) {
   const out = { ...x };
   for (const [id, rec] of Object.entries(y)) {
-    out[id] = out[id] ? newer(out[id], rec) : rec;
+    out[id] = out[id] ? pick(out[id], rec) : rec;
   }
   return out;
 }
@@ -102,8 +132,8 @@ function mergeMap(x, y) {
 export function mergeDocs(a, b) {
   return {
     format: FORMAT,
-    lists: mergeMap(a.lists, b.lists),
-    tasks: mergeMap(a.tasks, b.tasks),
+    lists: mergeMap(a.lists, b.lists, newer),
+    tasks: mergeMap(a.tasks, b.tasks, mergeTask),
   };
 }
 
