@@ -324,7 +324,7 @@ export class Store extends EventTarget {
           important: !!t.important,
           myDay: null,
           repeat,
-          steps: (t.steps || []).map((s) => ({ ...s, done: false })),
+          steps: (t.steps || []).map((s) => ({ ...s })), // abgehakte Schritte bleiben abgehakt (so gewünscht)
           attachments: (t.attachments || []).map((a) => ({ ...a })), // dieselben Dateien
           createdAt: ts,
           updatedAt: ts,
