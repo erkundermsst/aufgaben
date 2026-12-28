@@ -26,7 +26,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.19a · Erledigte Schritte bleiben abgehakt';
+const APP_VERSION = '1.20 · Erledigte Schritte bleiben abgehakt';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -1168,7 +1168,7 @@ function fileCacheSettingsHtml() {
         <button type="button" class="seg-btn${on ? ' on' : ''}" role="radio" aria-checked="${on}" data-action="att-prefetch" data-on="1">Vorab laden</button>
         <button type="button" class="seg-btn${on ? '' : ' on'}" role="radio" aria-checked="${!on}" data-action="att-prefetch" data-on="0">Erst beim Antippen</button>
       </div>
-      <p class="small">„Vorab laden“: Beim Öffnen einer Aufgabe werden ihre Anhänge (bis ${formatSize(PREFETCH_MAX_BYTES).replace(' ', '\u00a0')} je Datei) schon im Hintergrund geholt, auch über Mobilfunk.</p>
+      <p class="small">„Vorab laden“: Beim Öffnen einer Aufgabe werden ihre Anhänge (bis ${formatSize(PREFETCH_MAX_BYTES).replace(' ', '\u00a0')} je Datei) schon im Hintergrund geholt, höchstens ${formatSize(fileCache.limit / 2).replace(' ', '\u00a0')} pro Aufgabe, auch über Mobilfunk.</p>
       <p class="small att-usage">${esc(fileCacheUsageText())}</p>
       <div class="btn-row"><button type="button" class="btn att-clear" data-action="clear-att-cache"${empty ? ' disabled' : ''}>Speicher leeren</button></div>
     </section>`;
@@ -2085,13 +2085,14 @@ function connect() {
 const WIPED_KEY = 'aufgaben.wiped'; // Hinweis nach dem Neuladen (sessionStorage)
 
 async function disconnect() {
+  const files = OFFLINE_FILES && fileCache.usage().count > 0; // gespeicherte Anhänge auf diesem Gerät
   const choice = await showDialog(`
     <div class="dlg">
       <h2>Verbindung zu ${esc(cloud.label)} trennen?</h2>
       <p>Ihre Aufgaben bleiben in ${esc(cloud.label)} erhalten. Auf diesem Gerät werden sie nicht mehr abgeglichen.</p>
       <div class="choice-list">
         <button type="button" class="choice" data-dlg-close="keep">
-          <b>Nur trennen</b><span>Die Aufgaben bleiben auf diesem Gerät.</span></button>
+          <b>Nur trennen</b><span>Die Aufgaben${files ? ' und die gespeicherten Anhänge' : ''} bleiben auf diesem Gerät.</span></button>
         <button type="button" class="choice danger" data-dlg-close="wipe">
           <b>Trennen und von diesem Gerät löschen</b><span>Zum Beispiel an einem fremden oder geteilten Rechner.</span></button>
       </div>
@@ -2141,11 +2142,11 @@ async function disconnectAndWipe() {
   const revoked = await cloud.revoke(); // Schlüssel auch bei Dropbox ungültig machen (wichtig an fremden Rechnern)
   cloud.logout();
   store.wipe();
-  await fileCache.destroy(); // auch die auf dem Gerät gespeicherten Anhänge
+  const filesGone = await fileCache.destroy(); // auch die auf dem Gerät gespeicherten Anhänge
   for (const key of Object.keys(localStorage)) {
     if (key.startsWith('aufgaben.')) { try { localStorage.removeItem(key); } catch { /* egal */ } } // Einstellungen dieses Geräts
   }
-  try { sessionStorage.clear(); sessionStorage.setItem(WIPED_KEY, revoked ? 'abgemeldet' : 'lokal'); } catch { /* egal */ }
+  try { sessionStorage.clear(); sessionStorage.setItem(WIPED_KEY, (revoked ? 'abgemeldet' : 'lokal') + (filesGone ? '' : '+anhaenge')); } catch { /* egal */ }
   // Neu laden, damit nichts davon im Speicher der Seite bleibt
   const url = `${location.pathname}#/`;
   if (location.search) location.replace(url);
@@ -2446,10 +2447,12 @@ function init() {
     const wiped = sessionStorage.getItem(WIPED_KEY);
     if (wiped) {
       sessionStorage.removeItem(WIPED_KEY);
-      const extra = wiped === 'lokal'
+      const [login, filesLeft] = wiped.split('+');
+      const extra = (login === 'lokal'
         ? ` Abmelden bei ${cloud.label} hat nicht geklappt: Entfernen Sie die App dort unter „Einstellungen → Verbundene Apps“, wenn Sie sichergehen möchten.`
-        : '';
-      toast(`Verbindung getrennt. Die Aufgaben wurden von diesem Gerät gelöscht und liegen weiter in ${cloud.label}.${extra}`, null, null, wiped === 'lokal' ? 15000 : 10000);
+        : '')
+        + (filesLeft ? ' Ob auch die gespeicherten Anhänge gelöscht sind, ließ sich nicht prüfen: Löschen Sie zur Sicherheit die App vom Home-Bildschirm oder die Websitedaten im Browser.' : '');
+      toast(`Verbindung getrennt. Die Aufgaben wurden von diesem Gerät gelöscht und liegen weiter in ${cloud.label}.${extra}`, null, null, extra ? 15000 : 10000);
     }
   } catch { /* egal */ }
 

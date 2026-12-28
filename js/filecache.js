@@ -24,6 +24,8 @@ const DATA = 'data';
 export const CACHE_LIMIT_BYTES = 300 * 1024 * 1024;
 /** Vorab geladen werden nur Dateien bis zu dieser Größe (größere erst beim Antippen). */
 export const PREFETCH_MAX_BYTES = 20 * 1024 * 1024;
+/** Antwortet der Speicher des Browsers so lange nicht, geht es ohne ihn weiter (dann wird aus Dropbox geladen). */
+const OPEN_TIMEOUT_MS = 4000;
 const TOUCH_EVERY_MS = 60_000; // „zuletzt geöffnet“ höchstens so oft neu schreiben
 
 const promised = (req) => new Promise((resolve, reject) => {
@@ -38,14 +40,16 @@ const finished = (tx) => new Promise((resolve, reject) => {
 });
 
 export class FileCache extends EventTarget {
-  constructor({ limitBytes = CACHE_LIMIT_BYTES, idb = globalThis.indexedDB, storage = globalThis.navigator?.storage } = {}) {
+  constructor({ limitBytes = CACHE_LIMIT_BYTES, idb = globalThis.indexedDB, storage = globalThis.navigator?.storage, openTimeoutMs = OPEN_TIMEOUT_MS } = {}) {
     super();
+    this.openTimeoutMs = openTimeoutMs;
     this.limit = limitBytes;
     this.idb = idb;
     this.storage = storage;
     this.index = new Map(); // fileId → meta
     this.loaded = false; // Verzeichnis gelesen (oder endgültig nicht verfügbar)
     this.broken = false; // kein Speicher möglich (z. B. privater Modus)
+    this.wiped = false; // Speicher wurde gelöscht (Trennen mit Löschen): bis zum Neuladen nichts mehr annehmen
     this.db = null;
     this.opening = null;
     this.loading = null;
@@ -57,6 +61,7 @@ export class FileCache extends EventTarget {
   }
 
   open() {
+    if (this.wiped) return Promise.reject(new Error('Speicher wurde gelöscht'));
     if (this.db) return Promise.resolve(this.db);
     if (!this.opening) {
       this.opening = new Promise((resolve, reject) => {
@@ -69,8 +74,14 @@ export class FileCache extends EventTarget {
         };
         req.onsuccess = () => {
           const db = req.result;
-          // Ein anderer Tab löscht den Speicher (Trennen mit Löschen): loslassen, sonst wartet er
-          db.onversionchange = () => { db.close(); if (this.db === db) { this.db = null; this.opening = null; } };
+          if (this.wiped) { db.close(); reject(new Error('Speicher wurde gelöscht')); return; }
+          // Ein anderer Tab löscht den Speicher (Trennen mit Löschen): loslassen, sonst wartet er – und
+          // hier nichts Neues mehr anlegen, sonst lägen die Anhänge gleich wieder auf dem Gerät
+          db.onversionchange = (e) => {
+            db.close();
+            if (this.db === db) { this.db = null; this.opening = null; }
+            if (e.newVersion === null) this.shut();
+          };
           this.db = db;
           resolve(db);
         };
@@ -80,17 +91,36 @@ export class FileCache extends EventTarget {
     return this.opening;
   }
 
+  /** Ab jetzt nichts mehr speichern oder liefern (der Speicher ist gelöscht). */
+  shut() {
+    this.wiped = true;
+    this.broken = true;
+    this.loaded = true;
+    this.index.clear();
+    this.emit();
+  }
+
   /** Verzeichnis der gespeicherten Dateien lesen (einmal; danach sofort erledigt). */
   ready() {
     if (!this.loading) {
       this.loading = (async () => {
+        let timer;
+        const take = (all) => { this.index = new Map(all.filter((m) => m && m.fileId).map((m) => [String(m.fileId), m])); };
+        let read;
         try {
-          const db = await this.open();
-          const all = await promised(db.transaction(META).objectStore(META).getAll());
-          this.index = new Map(all.filter((m) => m && m.fileId).map((m) => [String(m.fileId), m]));
+          read = this.open().then((db) => promised(db.transaction(META).objectStore(META).getAll()));
+          const all = await Promise.race([read, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error('Speicher des Browsers antwortet nicht'), { late: true })), this.openTimeoutMs);
+          })]);
+          if (this.wiped) return;
+          take(all);
         } catch (e) {
           this.broken = true;
+          // Nur langsam statt kaputt: Sobald er doch antwortet, ist er wieder nutzbar
+          if (e.late) read.then((all) => { if (!this.wiped) { take(all); this.broken = false; this.emit(); } }, () => {});
           console.warn('Anhänge lassen sich auf diesem Gerät nicht speichern', e);
+        } finally {
+          clearTimeout(timer);
         }
         this.loaded = true;
         this.emit();
@@ -161,6 +191,7 @@ export class FileCache extends EventTarget {
       await this.makeRoom(meta.size, id, Math.floor(this.usage().bytes / 2));
       try { await this.write(meta, data); } catch { return false; }
     }
+    if (this.wiped) return false; // währenddessen gelöscht (destroy räumt auch diese Datei weg)
     this.index.set(id, meta);
     this.emit();
     this.askPersist();
@@ -256,23 +287,36 @@ export class FileCache extends EventTarget {
   /**
    * Speicher samt Datenbank löschen (Trennen mit Löschen, z. B. an einem fremden Gerät).
    * Wartet höchstens maxWaitMs, falls ein anderer Tab die Datenbank noch offen hält.
+   * @returns true, wenn die Inhalte nachweislich weg sind
    */
   async destroy(maxWaitMs = 3000) {
-    try { if (this.db || this.loaded) await this.clear(); } catch { /* weiter mit dem Löschen */ }
-    if (this.db) { this.db.close(); this.db = null; }
+    const db = this.db;
+    // Zuerst zumachen: Ein Anhang, der gerade noch geladen oder gespeichert wird, darf nach dem Löschen
+    // keinen neuen Speicher anlegen – sonst bliebe er auf dem fremden Gerät zurück
+    this.shut();
+    this.db = null;
     this.opening = null;
-    this.index.clear();
-    this.broken = true; // danach nichts mehr speichern; die Seite wird neu geladen
-    if (!this.idb) return;
+    if (!this.idb) return true;
+    let gone = false;
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, maxWaitMs);
       const done = () => { clearTimeout(timer); resolve(); };
       try {
+        if (db) {
+          const tx = db.transaction([META, DATA], 'readwrite');
+          tx.objectStore(META).clear();
+          tx.objectStore(DATA).clear();
+          tx.oncomplete = () => { gone = true; };
+          db.close(); // schließt, sobald alles Laufende fertig ist
+        }
+      } catch { /* weiter mit dem Löschen */ }
+      try {
         const req = this.idb.deleteDatabase(DB_NAME);
-        req.onsuccess = done;
+        req.onsuccess = () => { gone = true; done(); };
         req.onerror = done;
       } catch { done(); }
     });
+    return gone;
   }
 
   /** Den Browser bitten, den Speicher nicht von sich aus zu räumen (Home-Bildschirm-App: meist ja). */
@@ -290,7 +334,8 @@ export class FileCache extends EventTarget {
 export class AttachmentLoader {
   /**
    * @param cache  FileCache
-   * @param cloud  Objekt mit downloadFile(fileId, type, onProgress) → { blob, rev } und fileRev(fileId) → rev
+   * @param cloud  Objekt mit downloadFile(fileId, type, onProgress, { maxBytes }) → { blob, rev } und fileRev(fileId) → rev;
+   *               ist die Datei größer als maxBytes, bricht downloadFile mit dem Fehler „too_big“ ab
    * @param canPrefetch  () → boolean: Darf gerade vorab geladen werden (Verbindung, Einstellung)?
    */
   constructor(cache, cloud, { canPrefetch = () => true, prefetchMaxBytes = PREFETCH_MAX_BYTES, retryMs = 60_000 } = {}) {
@@ -302,6 +347,7 @@ export class AttachmentLoader {
     this.jobs = new Map(); // fileId → { promise, progress, listeners }
     this.queue = [];
     this.failedAt = new Map(); // fileId → Zeitpunkt des letzten Fehlschlags
+    this.onTapOnly = new Set(); // größer als angegeben oder nicht speicherbar: bis zum Neustart nur beim Antippen laden
     this.pumping = null;
   }
 
@@ -310,20 +356,27 @@ export class AttachmentLoader {
     return this.cache.get(String(att.fileId));
   }
 
-  /** Aus Dropbox laden und auf dem Gerät speichern. onProgress bekommt den Anteil 0…1. */
-  load(att, onProgress = null) {
+  /**
+   * Aus Dropbox laden und auf dem Gerät speichern. onProgress bekommt den Anteil 0…1.
+   * @param maxBytes größere Dateien abbrechen (0 = ohne Grenze)
+   */
+  load(att, onProgress = null, { maxBytes = 0 } = {}) {
     const id = String(att.fileId);
     let job = this.jobs.get(id);
     if (!job) {
-      const j = { progress: 0, listeners: new Set() };
+      const j = { progress: 0, listeners: new Set(), maxBytes };
       j.promise = this.download(att, j).finally(() => this.jobs.delete(id));
       this.jobs.set(id, j);
       job = j;
     }
-    if (!onProgress) return job.promise;
+    // Läuft gerade das Vorabladen mit Grenze und wird jetzt angetippt: notfalls ohne Grenze noch einmal
+    const result = job.maxBytes && !maxBytes
+      ? job.promise.catch((e) => { if (e?.code !== 'too_big') throw e; return this.load(att, onProgress); })
+      : job.promise;
+    if (!onProgress) return result;
     job.listeners.add(onProgress);
     if (job.progress) onProgress(job.progress);
-    return job.promise.finally(() => job.listeners.delete(onProgress));
+    return result.finally(() => job.listeners.delete(onProgress));
   }
 
   async download(att, job) {
@@ -334,24 +387,37 @@ export class AttachmentLoader {
       result = await this.cloud.downloadFile(id, type, (p) => {
         job.progress = p;
         for (const fn of job.listeners) fn(p);
-      });
+      }, { maxBytes: job.maxBytes });
     } catch (e) {
+      if (e?.code === 'too_big') this.onTapOnly.add(id);
       this.failedAt.set(id, Date.now());
       throw e;
     }
     this.failedAt.delete(id);
-    await this.cache.put(id, result.blob, { type, rev: result.rev }).catch(() => false);
+    // Nicht speicherbar (Gerät voll): nicht bei jedem Öffnen der Aufgabe im Hintergrund von vorn laden
+    if (!await this.cache.put(id, result.blob, { type, rev: result.rev }).catch(() => false)) this.onTapOnly.add(id);
     return result;
   }
 
-  /** Anhänge im Hintergrund holen, die noch nicht auf dem Gerät sind (große erst beim Antippen). */
+  /**
+   * Anhänge im Hintergrund holen, die noch nicht auf dem Gerät sind (große erst beim Antippen).
+   * Pro Aufgabe höchstens der halbe Speicher: Sonst verdrängen sich ihre Anhänge gegenseitig und werden bei
+   * jedem Neuzeichnen wieder geladen. Die Größe steht in tasks.json und kann falsch sein; deshalb bricht
+   * pump() ab, sobald eine Datei größer ist als angegeben.
+   */
   prefetch(atts) {
     const now = Date.now();
+    const seen = new Set();
+    let room = this.cache.limit / 2;
     for (const a of atts || []) {
       const id = String(a?.fileId ?? '');
-      if (!id || this.cache.has(id) || this.jobs.has(id)) continue;
+      const size = Number(a?.size);
+      if (!id || seen.has(id) || !(size > 0 && size <= this.prefetchMaxBytes)) continue;
+      seen.add(id);
+      if (size > room) continue;
+      room -= size;
+      if (this.cache.has(id) || this.jobs.has(id) || this.onTapOnly.has(id)) continue;
       if (this.queue.some((q) => String(q.fileId) === id)) continue;
-      if ((Number(a.size) || 0) > this.prefetchMaxBytes) continue;
       if (now - (this.failedAt.get(id) || 0) < this.retryMs) continue;
       this.queue.push(a);
     }
@@ -369,7 +435,7 @@ export class AttachmentLoader {
       const a = this.queue.shift();
       if (this.cache.has(a.fileId)) continue;
       try {
-        await this.load(a);
+        await this.load(a, null, { maxBytes: Number(a.size) });
       } catch (e) {
         // Ohne Netz oder Anmeldung lohnen die übrigen Versuche nicht; beim nächsten Öffnen noch einmal
         if (e?.name === 'NetworkError' || e?.isAuth) { this.queue.length = 0; return; }
@@ -379,8 +445,9 @@ export class AttachmentLoader {
 
   /**
    * Prüft, ob die gespeicherte Datei noch der Fassung in Dropbox entspricht.
-   * @returns 'same', 'changed' (gespeicherte Fassung wurde entfernt), 'missing' (in Dropbox gelöscht –
-   *          die Kopie auf dem Gerät bleibt, sie ist dann die einzige) oder 'unknown' (nicht prüfbar)
+   * @returns 'same', 'changed' (load() holt die neue Fassung; bis das klappt, bleibt die alte auf dem Gerät),
+   *          'missing' (in Dropbox gelöscht – die Kopie auf dem Gerät bleibt, sie ist dann die einzige) oder
+   *          'unknown' (nicht prüfbar)
    */
   async check(att) {
     const id = String(att.fileId);
@@ -394,8 +461,6 @@ export class AttachmentLoader {
     }
     if (!rev) return 'unknown';
     if (!entry.rev) { await this.cache.setRev(id, rev); return 'same'; }
-    if (entry.rev === rev) return 'same';
-    await this.cache.remove(id);
-    return 'changed';
+    return entry.rev === rev ? 'same' : 'changed';
   }
 }

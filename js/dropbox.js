@@ -112,6 +112,23 @@ async function fetchTimed(url, init, ms) {
   }
 }
 
+/** Nächstes Stück eines Downloads; kommt ms lang nichts mehr (Funkloch mitten im Laden), gilt das Netz als weg. */
+async function readTimed(reader, ms) {
+  let timer;
+  try {
+    return await Promise.race([reader.read(), new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new NetworkError('Dropbox antwortet nicht mehr (offline?)'));
+        reader.cancel().catch(() => {});
+      }, ms);
+    })]);
+  } catch (e) {
+    throw e instanceof NetworkError ? e : new NetworkError('Verbindung zu Dropbox abgebrochen');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function xhrSend(url, headers, body, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -436,25 +453,39 @@ export class Dropbox {
    * eingebetteten Browserfenster hängen bleiben; danach bleibt er auf dem Gerät, siehe filecache.js).
    * @param type     Dateityp für die Anzeige (z. B. image/jpeg)
    * @param onProgress Rückruf mit dem Anteil 0…1, falls Dropbox die Größe mitteilt
+   * @param maxBytes größere Dateien abbrechen, Fehler „too_big“ (0 = ohne Grenze)
    * @returns { blob, rev } – rev ist die Fassung der Datei in Dropbox (null, falls nicht mitgeteilt)
    */
-  async downloadFile(fileId, type = '', onProgress = null) {
+  async downloadFile(fileId, type = '', onProgress = null, { maxBytes = 0 } = {}) {
     const res = await this.fetchApi(`${CONTENT}/2/files/download`, {
       method: 'POST', headers: { 'Dropbox-API-Arg': headerJson({ path: fileRef(fileId) }) },
     });
     let rev = null;
     try { rev = JSON.parse(res.headers.get('Dropbox-API-Result') || 'null')?.rev || null; } catch { /* ohne Fassung */ }
     const total = Number(res.headers.get('Content-Length')) || 0;
-    if (!onProgress || !total || !res.body?.getReader) return { blob: new Blob([await res.blob()], { type }), rev };
+    const tooBig = () => new ApiError('too_big', 'Datei größer als angegeben');
+    if (maxBytes && total > maxBytes) {
+      res.body?.cancel?.().catch(() => {});
+      throw tooBig();
+    }
+    if (!res.body?.getReader) {
+      const blob = await res.blob();
+      if (maxBytes && blob.size > maxBytes) throw tooBig();
+      return { blob: new Blob([blob], { type }), rev };
+    }
     const reader = res.body.getReader();
     const chunks = [];
     let received = 0;
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readTimed(reader, this.timeoutMs);
       if (done) break;
-      chunks.push(value);
       received += value.length;
-      onProgress(Math.min(1, received / total));
+      if (maxBytes && received > maxBytes) { // mehr als erlaubt: abbrechen, Rest nicht mehr laden
+        reader.cancel().catch(() => {});
+        throw tooBig();
+      }
+      chunks.push(value);
+      if (total) onProgress?.(Math.min(1, received / total));
     }
     return { blob: new Blob(chunks, { type }), rev };
   }
