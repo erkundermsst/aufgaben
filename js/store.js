@@ -302,14 +302,21 @@ export class Store extends EventTarget {
       // vorhandene Aufgabe mit dieser ID wird aber nur übernommen, wenn sie wirklich dieser Termin ist:
       // Wurde ihr Datum inzwischen geändert (z. B. auf gestern), ist sie eine andere Aufgabe – dann eine neue
       // anlegen, sonst gäbe es keine offene Folgeaufgabe („Nächste Wiederholung: Gestern“).
+      // Ebenso, wenn dieser Termin schon einmal abgehakt wurde (Fehler vom 28.12.2026: Aufgabe auf heute
+      // zurückgeholt und wieder abgehakt, danach blieb nur Erledigtes übrig).
+      const isNext = (x) => x && !x.deleted && !x.done && x.due === due;
       let nextId = `${series}~${due}`;
       let existing = this.doc.tasks[nextId];
-      for (let n = 2; existing && !existing.deleted && existing.due !== due && n < 100; n++) {
+      for (let n = 2; existing && !existing.deleted && !isNext(existing) && n < 1000; n++) {
         nextId = `${series}~${due}~${n}`;
         existing = this.doc.tasks[nextId];
       }
-      if (existing && !existing.deleted && existing.due === due) {
-        next = existing;
+      // Läuft die Serie schon mit einer offenen Aufgabe ab diesem Termin weiter, keine zweite anlegen
+      const running = this.tasks()
+        .filter((x) => x.id !== id && x.series === series && !x.done && x.due && x.due >= due)
+        .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0))[0];
+      if (isNext(existing) || running) {
+        next = isNext(existing) ? existing : running;
       } else {
         const ts = stamp(existing);
         next = {
