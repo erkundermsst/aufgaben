@@ -26,7 +26,7 @@ import {
 } from './badge.js';
 
 const APP_NAME = 'To Do'; // auch in index.html (title, apple-mobile-web-app-title) und manifest.webmanifest
-const APP_VERSION = '1.20.1 · Wiederholungen laufen immer weiter';
+const APP_VERSION = '1.21 · Links zu Claude-Chats';
 const UI_KEY = 'aufgaben.ui.v1';
 const SEARCH_KEY = 'aufgaben.search.v1';
 const SMART = {
@@ -544,15 +544,19 @@ function renderDetail(force = false) {
 /**
  * Links aus der Notiz als antippbare Zeilen (im Textfeld selbst lassen sie sich nicht antippen).
  * Fett steht die Website, auf die der Link wirklich führt; geöffnet wird in einem neuen Fenster.
+ * Links auf einen Claude-Chat öffnen die Claude-App, deshalb ohne neues Fenster (es bliebe leer stehen).
  */
 function noteLinksHtml(note) {
   const links = extractLinks(note);
   if (!links.length) return '';
-  return `<div class="note-links" aria-label="Links in der Notiz">${links.map((l) => `
+  return `<div class="note-links" aria-label="Links in der Notiz">${links.map((l) => (l.claudeChat ? `
+    <a class="note-link" href="${esc(l.href)}" rel="noopener noreferrer" title="${esc(l.href)}">${icon('link')}
+      <span class="nl-text"><span class="nl-host">Chat in Claude öffnen</span><span class="nl-rest">Nur am PC mit der Claude-App</span></span>
+    </a>` : `
     <a class="note-link" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer" title="${esc(l.href)}">${icon('link')}
       <span class="nl-text"><span class="nl-host">${esc(l.host)}</span>${l.rest ? `<span class="nl-rest">${esc(l.rest)}</span>` : ''}${
         l.withLogin ? '<span class="nl-warn">Vorsicht: Die Adresse enthält einen Anmeldenamen und führt zur fett gezeigten Seite.</span>' : ''}</span>
-    </a>`).join('')}</div>`;
+    </a>`)).join('')}</div>`;
 }
 
 /** Nur die Link-Zeilen unter der Notiz erneuern (auch während getippt wird, ohne das Feld zu stören). */
